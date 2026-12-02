@@ -1,0 +1,63 @@
+name: Pulso para Windows
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Compilar e testar
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Instalar Rust estável
+        run: rustup toolchain install stable --profile minimal
+      - name: Testar
+        run: cargo +stable test --locked
+      - name: Compilar
+        run: cargo +stable build --locked --release
+      - name: Montar ZIP
+        shell: pwsh
+        run: ./.github/scripts/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pulso-Windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publicar ZIP em Releases
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pulso-Windows-x64
+          path: dist
+      - name: Publicar versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          archive="dist/Pulso-${GITHUB_REF_NAME#v}-Windows-x64.zip"
+          test -f "$archive"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$archive" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$archive" --verify-tag --generate-notes
+          fi
