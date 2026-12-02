@@ -1,4 +1,4 @@
-# Pulso 0.5
+# Pulso 0.6
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -23,9 +23,9 @@ Se o painel indicar que a captura parou, selecione novamente o jogo com **Ctrl +
 
 ## O que as métricas mostram
 
-- **FPS e tempo de frame** vêm das apresentações do processo selecionado via PresentMon (ETW). O FPS usa a média dos intervalos recentes e o número em ms mostra o último intervalo. O gráfico mostra até 90 amostras. O FPS acompanha as apresentações da aplicação. Algumas apresentações podem não ter chegado ao monitor.
-- **CPU e RAM** indicam uso global do sistema. O uso de RAM considera a memória física em uso.
-- **GPU e VRAM** indicam uso global do adaptador selecionado pelos sensores. Em PCs com várias GPUs, o Pulso mostra a GPU com maior uso na amostra. VRAM é memória dedicada em uso.
+- **FPS e tempo de frame** vêm das apresentações do processo selecionado via PresentMon (ETW). O FPS usa a média dos intervalos recentes e o número em ms mostra o último intervalo. O gráfico mostra até 90 amostras. O FPS acompanha as apresentações da aplicação. Ao lado dele, o Pulso exibe a interface de apresentação reportada pelo PresentMon. DXGI pode corresponder a Direct3D 11 ou 12, e interfaces que o PresentMon não discrimina aparecem como `API —`. Algumas apresentações podem não ter chegado ao monitor.
+- **CPU e RAM** indicam uso global do sistema. O overlay mostra o nome do processador e a RAM em uso ao lado do total físico instalado, com o total utilizável como alternativa se o Windows não informar o instalado.
+- **GPU e VRAM** indicam uso global do adaptador selecionado pelos sensores. Em PCs com várias GPUs, o Pulso mostra a GPU com maior uso na amostra. O overlay mostra o nome da GPU monitorada e a memória dedicada em uso ao lado da sua capacidade total, quando disponível. Memória compartilhada com o sistema fica fora desse total.
 - **Potência da CPU e da GPU** é exibida em watts, conforme os sensores disponíveis. O valor da GPU pode representar a placa ou o chip, dependendo do sensor. Métricas indisponíveis aparecem como `—`. Para a CPU, o painel informa se falta o driver [PawnIO](https://pawnio.eu/) usado pelo LibreHardwareMonitor. Se o driver estiver instalado e a leitura continuar indisponível, reabra o Pulso como administrador. Alguns processadores não expõem essa leitura.
 - O FPS e o tempo de frame são apresentados até dez vezes por segundo. O FPS usa uma janela de 250 ms. O uso da CPU é recalculado uma vez por segundo e suavizado entre leituras. O auxiliar de sensores consulta o hardware aproximadamente uma vez por segundo. O Pulso usa uma janela Win32 sobreposta e coleta os frames fora do processo do jogo.
 

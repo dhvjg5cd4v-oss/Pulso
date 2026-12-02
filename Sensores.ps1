@@ -47,9 +47,10 @@ try {
                 $load = Read-Sensor $device 'Load' @('GPU Core', 'D3D 3D', 'D3D 3D *')
                 $power = Read-Sensor $device 'Power' @('GPU Total Board Power', 'GPU Board Power', 'GPU Power', 'GPU Package', 'GPU PPT')
                 $memory = Read-Sensor $device 'SmallData' @('GPU Memory Used', 'D3D Dedicated Memory Used')
+                $memoryTotal = Read-Sensor $device 'SmallData' @('GPU Memory Total', 'D3D Dedicated Memory Total') -Positive
                 $score = if ($null -eq $load) { -1 } else { $load }
                 if ($null -eq $bestGpu -or $score -gt $bestGpu.Score) {
-                    $bestGpu = @{ Name = $device.Name; Score = $score; Load = $load; Power = $power; Memory = $memory }
+                    $bestGpu = @{ Name = $device.Name; Score = $score; Load = $load; Power = $power; Memory = $memory; MemoryTotal = $memoryTotal }
                 }
             }
         }
@@ -59,7 +60,7 @@ try {
             elseif (-not $elevated) { 'admin' }
             else { 'unsupported' }
         $message = @('PULSO', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
-            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name, $cpuState)
+            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name, $cpuState, (Format-Sensor $bestGpu.MemoryTotal))
         [Console]::WriteLine(($message -join '|'))
         Start-Sleep -Milliseconds 1000
     }

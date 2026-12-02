@@ -1,9 +1,48 @@
-use std::mem::{size_of, zeroed};
+use std::mem::{size_of, size_of_val, zeroed};
+use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::FILETIME;
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FILETIME};
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use windows_sys::Win32::System::SystemInformation::{
+    GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+};
 use windows_sys::Win32::System::Threading::GetSystemTimes;
+use windows_sys::w;
+
+const GIB: f64 = 1_073_741_824.0;
+
+pub fn cpu_name() -> Option<String> {
+    let mut name = [0u16; 256];
+    let mut bytes = size_of_val(&name) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"),
+            w!("ProcessorNameString"),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            name.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let len = name
+        .iter()
+        .position(|&character| character == 0)
+        .unwrap_or(name.len());
+    let name = String::from_utf16_lossy(&name[..len]);
+    let label = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!label.is_empty()).then_some(label)
+}
+
+pub fn installed_ram_gib() -> Option<f64> {
+    let mut kib = 0;
+    (unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } != 0 && kib > 0)
+        .then(|| kib as f64 / 1_048_576.0)
+}
 
 #[derive(Default)]
 pub struct SystemSensors {
@@ -11,6 +50,7 @@ pub struct SystemSensors {
     last_refresh: Option<Instant>,
     pub cpu_percent: Option<f64>,
     pub ram_gib: Option<f64>,
+    pub usable_ram_gib: Option<f64>,
 }
 
 impl SystemSensors {
@@ -49,9 +89,10 @@ impl SystemSensors {
                 dwLength: size_of::<MEMORYSTATUSEX>() as u32,
                 ..zeroed()
             };
-            self.ram_gib = (GlobalMemoryStatusEx(&mut memory) != 0).then(|| {
-                memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys) as f64 / 1_073_741_824.0
-            });
+            let read_memory = GlobalMemoryStatusEx(&mut memory) != 0;
+            self.ram_gib = read_memory
+                .then(|| memory.ullTotalPhys.saturating_sub(memory.ullAvailPhys) as f64 / GIB);
+            self.usable_ram_gib = read_memory.then(|| memory.ullTotalPhys as f64 / GIB);
         }
     }
 }
@@ -73,6 +114,7 @@ pub struct HardwareSensors {
     pub gpu_percent: Option<f64>,
     pub gpu_watts: Option<f64>,
     pub vram_gib: Option<f64>,
+    pub vram_total_gib: Option<f64>,
     pub gpu_name: String,
 }
 
@@ -110,6 +152,11 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
         gpu_percent: number(gpu).filter(|n| *n <= 100.0),
         gpu_watts: number(power),
         vram_gib: number(memory).map(|mib| mib / 1024.0),
+        vram_total_gib: state
+            .get(1)
+            .and_then(|value| number(value))
+            .filter(|mib| *mib > 0.0)
+            .map(|mib| mib / 1024.0),
         gpu_name: (*name).to_owned(),
     })
 }
@@ -124,9 +171,13 @@ mod tests {
         assert_eq!(sensors.cpu_watts, None);
         assert_eq!(sensors.cpu_power_state, CpuPowerState::DriverMissing);
         assert_eq!(sensors.gpu_watts, Some(87.0));
+        assert_eq!(sensors.vram_total_gib, None);
 
-        let sensors = parse_hardware("PULSO|39.7|73|87|5017|GPU|ready").unwrap();
+        let sensors = parse_hardware("PULSO|39.7|73|87|4096|GPU|ready|12288").unwrap();
         assert_eq!(sensors.cpu_watts, Some(39.7));
         assert_eq!(sensors.cpu_power_state, CpuPowerState::Ready);
+        assert_eq!(sensors.vram_gib, Some(4.0));
+        assert_eq!(sensors.vram_total_gib, Some(12.0));
+        assert_eq!(sensors.gpu_name, "GPU");
     }
 }

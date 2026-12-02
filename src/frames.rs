@@ -8,7 +8,7 @@ const FRESHNESS: Duration = Duration::from_millis(1800);
 
 pub fn read_capture(
     input: impl Read,
-    mut on_frame: impl FnMut(&[u8], f64, f64),
+    mut on_frame: impl FnMut(&[u8], f64, f64, Option<GraphicsApi>),
 ) -> csv::Result<()> {
     let mut reader = ReaderBuilder::new()
         .has_headers(false)
@@ -28,10 +28,14 @@ pub fn read_capture(
                 .iter()
                 .position(|field| field.eq_ignore_ascii_case(b"MsBetweenPresents")),
         ) {
-            columns = Some((chain, time, interval));
+            let runtime = record.iter().position(|field| {
+                field.eq_ignore_ascii_case(b"Runtime")
+                    || field.eq_ignore_ascii_case(b"PresentRuntime")
+            });
+            columns = Some((chain, time, interval, runtime));
             continue;
         }
-        let Some((chain, time, interval)) = columns else {
+        let Some((chain, time, interval, runtime)) = columns else {
             continue;
         };
         let number = |index| {
@@ -44,11 +48,39 @@ pub fn read_capture(
             (record.get(chain), number(time), number(interval))
         {
             if !chain.is_empty() && time.is_finite() && interval.is_finite() && interval >= 0.0 {
-                on_frame(chain, time, interval);
+                let api = runtime
+                    .and_then(|column| record.get(column))
+                    .and_then(GraphicsApi::from_runtime);
+                on_frame(chain, time, interval, api);
             }
         }
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsApi {
+    Dxgi,
+    D3d9,
+}
+
+impl GraphicsApi {
+    fn from_runtime(value: &[u8]) -> Option<Self> {
+        if value.eq_ignore_ascii_case(b"DXGI") {
+            Some(Self::Dxgi)
+        } else if value.eq_ignore_ascii_case(b"D3D9") {
+            Some(Self::D3d9)
+        } else {
+            None
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dxgi => "DXGI",
+            Self::D3d9 => "D3D9",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -60,16 +92,25 @@ struct Chain {
     seen: Instant,
     count: u64,
     intervals: VecDeque<(f64, f64)>,
+    api: Option<GraphicsApi>,
 }
 
 pub struct FrameStats {
     pub fps: Option<f64>,
     pub frame_ms: Option<f64>,
     pub history: Vec<f64>,
+    pub api: Option<GraphicsApi>,
 }
 
 impl Frames {
-    pub fn push(&mut self, address: &[u8], time: f64, interval: f64, now: Instant) {
+    pub fn push(
+        &mut self,
+        address: &[u8],
+        time: f64,
+        interval: f64,
+        api: Option<GraphicsApi>,
+        now: Instant,
+    ) {
         if !self.chains.contains_key(address) {
             self.chains
                 .retain(|_, chain| now.saturating_duration_since(chain.seen) <= FRESHNESS);
@@ -79,12 +120,14 @@ impl Frames {
                     seen: now,
                     count: 0,
                     intervals: VecDeque::with_capacity(HISTORY),
+                    api,
                 },
             );
         }
         let chain = self.chains.get_mut(address).unwrap();
         chain.seen = now;
         chain.count += 1;
+        chain.api = api;
         if interval > 0.0 {
             if interval >= FRESHNESS.as_secs_f64() * 1000.0 {
                 chain.intervals.clear();
@@ -125,6 +168,7 @@ impl Frames {
             fps: (total > 0.0).then(|| 1000.0 * count as f64 / total),
             frame_ms: chain.intervals.back().map(|&(_, ms)| ms),
             history: chain.intervals.iter().map(|&(_, ms)| ms).collect(),
+            api: chain.api,
         })
     }
 }
@@ -135,25 +179,38 @@ mod tests {
 
     #[test]
     fn reads_presentmon_csv_and_selects_active_main_chain() {
-        let data = b"PresentMon startup message\r\nApplication,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents\r\n\"game,name.exe\",42,a,DXGI,0,0,0,1.0,0.02,0\r\ngame.exe,42,b,DXGI,0,0,0,1.02,0.02,33.3\r\ngame.exe,42,a,DXGI,0,0,0,1.008,0.02,8\r\ngame.exe,42,a,DXGI,0,0,0,1.020,0.02,12\r\ngame.exe,42,a,DXGI,0,0,0,1.030,0.02,NaN\r\n";
+        let data = b"PresentMon startup message\r\nApplication,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents\r\n\"game,name.exe\",42,a,DXGI,0,0,0,1.0,0.02,0\r\ngame.exe,42,b,D3D9,0,0,0,1.02,0.02,33.3\r\ngame.exe,42,a,DXGI,0,0,0,1.008,0.02,8\r\ngame.exe,42,a,DXGI,0,0,0,1.020,0.02,12\r\ngame.exe,42,a,DXGI,0,0,0,1.030,0.02,NaN\r\n";
         let now = Instant::now();
         let mut frames = Frames::default();
-        read_capture(&data[..], |chain, at, ms| frames.push(chain, at, ms, now)).unwrap();
+        read_capture(&data[..], |chain, at, ms, api| {
+            frames.push(chain, at, ms, api, now)
+        })
+        .unwrap();
         let stats = frames.snapshot(now).unwrap();
         assert_eq!(frames.chains[b"a".as_slice()].count, 3);
         assert_eq!(stats.fps, Some(100.0));
         assert_eq!(stats.frame_ms, Some(12.0));
+        assert_eq!(stats.api.map(GraphicsApi::label), Some("DXGI"));
         assert_eq!(stats.history, vec![8.0, 12.0]);
         assert!(frames.snapshot(now + Duration::from_secs(2)).is_none());
+    }
+
+    #[test]
+    fn unknown_runtime_does_not_discard_the_frame() {
+        let data =
+            b"SwapChainAddress,TimeInSeconds,MsBetweenPresents,PresentRuntime\na,1.0,15,Other\n";
+        let mut parsed = None;
+        read_capture(&data[..], |_, _, ms, api| parsed = Some((ms, api))).unwrap();
+        assert_eq!(parsed, Some((15.0, None)));
     }
 
     #[test]
     fn fps_responds_to_recent_intervals_without_shortening_the_chart() {
         let now = Instant::now();
         let mut frames = Frames::default();
-        frames.push(b"primary", 1.0, 40.0, now);
-        frames.push(b"primary", 1.275, 10.0, now);
-        frames.push(b"primary", 1.285, 10.0, now);
+        frames.push(b"primary", 1.0, 40.0, None, now);
+        frames.push(b"primary", 1.275, 10.0, None, now);
+        frames.push(b"primary", 1.285, 10.0, None, now);
         let stats = frames.snapshot(now).unwrap();
         assert_eq!(stats.fps, Some(100.0));
         assert_eq!(stats.frame_ms, Some(10.0));
@@ -164,8 +221,8 @@ mod tests {
     fn a_long_pause_clears_frame_intervals_without_resetting_count() {
         let now = Instant::now();
         let mut frames = Frames::default();
-        frames.push(b"primary", 0.01, 10.0, now);
-        frames.push(b"primary", 3.01, 3000.0, now + Duration::from_secs(3));
+        frames.push(b"primary", 0.01, 10.0, None, now);
+        frames.push(b"primary", 3.01, 3000.0, None, now + Duration::from_secs(3));
         let stats = frames.snapshot(now + Duration::from_secs(3)).unwrap();
         assert_eq!(frames.chains[b"primary".as_slice()].count, 2);
         assert_eq!(stats.fps, None);

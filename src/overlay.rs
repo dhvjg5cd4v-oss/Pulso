@@ -1,5 +1,5 @@
 use crate::appearance::Appearance;
-use crate::frames::{FrameStats, Frames, read_capture};
+use crate::frames::{FrameStats, Frames, GraphicsApi, read_capture};
 use crate::hotkeys::{Chord, EXIT, Hotkeys, SELECT, TOGGLE};
 use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WIDTH: i32 = 330;
-const HEIGHT: i32 = 292;
+const HEIGHT: i32 = 334;
 const CORNER: i32 = 18;
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
@@ -88,9 +88,9 @@ impl Capture {
         let frames = Arc::new(Mutex::new(Frames::default()));
         let sink = Arc::clone(&frames);
         thread::spawn(move || {
-            let _ = read_capture(output, |chain, time, interval| {
+            let _ = read_capture(output, |chain, time, interval, api| {
                 if let Ok(mut frames) = sink.lock() {
-                    frames.push(chain, time, interval, Instant::now());
+                    frames.push(chain, time, interval, api, Instant::now());
                 }
             });
         });
@@ -176,8 +176,10 @@ struct View {
     appearance: Appearance,
     dpi: i32,
     frames: Option<FrameStats>,
+    cpu_name: Option<String>,
     cpu_percent: Option<f64>,
     ram_gib: Option<f64>,
+    ram_total_gib: Option<f64>,
     hardware: HardwareSensors,
     status: String,
     demo: bool,
@@ -239,8 +241,10 @@ pub fn run() -> Result<(), String> {
     let presentmon = root.join("dependencias/PresentMon.exe");
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut appearance = Appearance::load();
+    let installed_ram = sensors::installed_ram_gib();
     let view = RefCell::new(View {
         appearance,
+        cpu_name: sensors::cpu_name(),
         dpi: 96,
         demo,
         ..View::default()
@@ -452,6 +456,7 @@ pub fn run() -> Result<(), String> {
                     }
                     view.cpu_percent = system.cpu_percent;
                     view.ram_gib = system.ram_gib;
+                    view.ram_total_gib = installed_ram.or(system.usable_ram_gib);
                     view.hardware = hardware
                         .as_ref()
                         .and_then(|process| sensors::snapshot(&process.feed))
@@ -476,7 +481,7 @@ pub fn run() -> Result<(), String> {
                     } else if view.hardware.cpu_watts.is_none() {
                         cpu_status(&view, true).into()
                     } else {
-                        view.hardware.gpu_name.clone()
+                        "Captura ativa".into()
                     };
                 }
                 update_panel(
@@ -892,6 +897,10 @@ fn metric(value: Option<f64>, precision: usize, unit: &str) -> String {
     )
 }
 
+fn memory_usage(used: Option<f64>, total: Option<f64>) -> String {
+    format!("{}/{} GiB", metric(used, 1, ""), metric(total, 1, ""))
+}
+
 fn draw(dc: HDC, view: &View) {
     let canvas = Canvas {
         dc,
@@ -910,11 +919,21 @@ fn draw(dc: HDC, view: &View) {
     canvas.text((26, 48, 123), 11, 600, MUTED, "FPS");
     canvas.text((182, 48, 122), 11, 600, MUTED, "TEMPO DO FRAME");
     canvas.text(
-        (25, 62, 137),
+        (25, 62, 76),
         30,
         600,
         accent,
         &metric(frames.and_then(|f| f.fps), 0, ""),
+    );
+    canvas.round((104, 72, 45, 19), 8, LINE);
+    canvas.text(
+        (110, 74, 36),
+        11,
+        600,
+        WHITE,
+        frames
+            .and_then(|f| f.api)
+            .map_or("API —", GraphicsApi::label),
     );
     canvas.text(
         (181, 65, 125),
@@ -925,40 +944,39 @@ fn draw(dc: HDC, view: &View) {
     );
 
     canvas.chart(frames.map_or(&[], |frames| &frames.history), accent);
-    for (x, y, label, value) in [
+    let gpu_name = if h.gpu_name.is_empty() {
+        "GPU"
+    } else {
+        &h.gpu_name
+    };
+    for (y, label, load, watts) in [
         (
-            14,
             156,
-            "CPU",
-            format!(
-                "{}  ·  {}",
-                metric(view.cpu_percent, 0, "%"),
-                metric(h.cpu_watts, 1, " W")
-            ),
+            view.cpu_name.as_deref().unwrap_or("CPU"),
+            view.cpu_percent,
+            h.cpu_watts,
         ),
-        (
-            170,
-            156,
-            "GPU",
-            format!(
-                "{}  ·  {}",
-                metric(h.gpu_percent, 0, "%"),
-                metric(h.gpu_watts, 1, " W")
-            ),
-        ),
-        (14, 211, "RAM", metric(view.ram_gib, 1, " GiB")),
-        (170, 211, "VRAM", metric(h.vram_gib, 1, " GiB")),
+        (206, gpu_name, h.gpu_percent, h.gpu_watts),
     ] {
-        canvas.round((x, y, 146, 48), 12, CARD);
-        canvas.text((x + 10, y + 4, 130), 11, 600, MUTED, label);
-        canvas.text((x + 10, y + 20, 130), 15, 600, WHITE, &value);
+        canvas.round((14, y, 302, 44), 12, CARD);
+        canvas.text((24, y + 3, 280), 13, 600, MUTED, label);
+        let value = format!("{}  ·  {}", metric(load, 0, "%"), metric(watts, 1, " W"));
+        canvas.text((24, y + 20, 280), 14, 600, WHITE, &value);
+    }
+    for (x, label, value) in [
+        (14, "RAM", memory_usage(view.ram_gib, view.ram_total_gib)),
+        (170, "VRAM", memory_usage(h.vram_gib, h.vram_total_gib)),
+    ] {
+        canvas.round((x, 256, 146, 48), 12, CARD);
+        canvas.text((x + 10, 260, 130), 11, 600, MUTED, label);
+        canvas.text((x + 10, 276, 130), 14, 600, WHITE, &value);
     }
     let status = if view.demo {
         "Demonstração · dados simulados"
     } else {
         &view.status
     };
-    canvas.text((14, 269, 302), 11, 400, MUTED, status);
+    canvas.text((14, 314, 302), 11, 400, MUTED, status);
 }
 
 fn update_demo(view: &mut View, seconds: f64) {
@@ -972,11 +990,18 @@ fn update_demo(view: &mut View, seconds: f64) {
         fps: Some(1000.0 * history.len() as f64 / history.iter().sum::<f64>()),
         frame_ms: history.last().copied(),
         history,
+        api: Some(GraphicsApi::Dxgi),
     });
     view.cpu_percent = Some(38.0 + seconds.floor().sin() * 6.0);
+    if view.hardware.gpu_name.is_empty() {
+        view.cpu_name = Some("AMD Ryzen 7 7800X3D".into());
+        view.hardware.gpu_name = "NVIDIA GeForce RTX 4070".into();
+    }
     view.ram_gib = Some(11.2);
+    view.ram_total_gib = Some(32.0);
     view.hardware.cpu_watts = Some(46.2);
     view.hardware.gpu_percent = Some(92.0 + seconds.cos() * 4.0);
     view.hardware.gpu_watts = Some(175.1);
     view.hardware.vram_gib = Some(6.2);
+    view.hardware.vram_total_gib = Some(12.0);
 }
