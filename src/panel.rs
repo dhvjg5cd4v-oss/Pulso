@@ -1,4 +1,5 @@
-use crate::overlay::{ACCENT, BACK, CARD, Canvas, LINE, MUTED, WHITE, message, rgb, wide};
+use crate::appearance::{Appearance, COLORS, FONTS};
+use crate::overlay::{BACK, CARD, Canvas, LINE, MUTED, WHITE, message, rgb, wide};
 use std::cell::{Cell, RefCell};
 use std::io::Error;
 use std::mem::{size_of, zeroed};
@@ -10,6 +11,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -20,12 +22,16 @@ pub const PREPARE: usize = 103;
 const HIDE: usize = 104;
 const OPEN: usize = 105;
 pub const CPU_HELP: usize = 106;
+const APPEARANCE: usize = 107;
+pub const UPDATE: usize = 108;
+const COLOR_BASE: usize = 300;
+const FONT_BASE: usize = 310;
 const STATUS: usize = 201;
 const DETAIL: usize = 202;
 const CPU_DETAIL: usize = 203;
 const TRAY_EVENT: u32 = WM_APP + 2;
 const WIDTH: i32 = 584;
-const HEIGHT: i32 = 411;
+const HEIGHT: i32 = 467;
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 
 #[derive(Clone, Copy)]
@@ -47,7 +53,10 @@ impl Item {
     }
 
     fn is_button(self) -> bool {
-        matches!(self.id, PREPARE | TOGGLE | CPU_HELP | HIDE | QUIT)
+        matches!(
+            self.id,
+            PREPARE | TOGGLE | CPU_HELP | APPEARANCE | UPDATE | HIDE | QUIT
+        )
     }
 
     fn on_card(self) -> bool {
@@ -69,10 +78,12 @@ const ITEMS: &[Item] = &[
     Item::new(0, "Mostrar ou ocultar o overlay", (218, 267, 324, 21), 1),
     Item::new(0, "Ctrl + Shift + F11", (42, 297, 156, 21), 4),
     Item::new(0, "Encerrar o Pulso", (218, 297, 324, 21), 1),
-    Item::new(PREPARE, "Preparar", (24, 351, 100, 37), 4),
-    Item::new(TOGGLE, "Ocultar overlay", (144, 351, 143, 37), 4),
-    Item::new(HIDE, "Recolher", (299, 351, 135, 37), 4),
-    Item::new(QUIT, "Encerrar", (446, 351, 114, 37), 4),
+    Item::new(APPEARANCE, "Aparência", (24, 349, 131, 36), 4),
+    Item::new(UPDATE, "Buscar atualizações", (167, 349, 197, 36), 4),
+    Item::new(PREPARE, "Preparar", (24, 406, 100, 37), 4),
+    Item::new(TOGGLE, "Ocultar overlay", (144, 406, 143, 37), 4),
+    Item::new(HIDE, "Recolher", (299, 406, 135, 37), 4),
+    Item::new(QUIT, "Encerrar", (446, 406, 114, 37), 4),
 ];
 
 struct State {
@@ -80,6 +91,7 @@ struct State {
     icon: HICON,
     icon_owned: bool,
     tray: Cell<bool>,
+    appearance: Cell<Appearance>,
     background: HBRUSH,
     card: HBRUSH,
     controls: RefCell<Vec<(HWND, Item)>>,
@@ -126,7 +138,7 @@ impl State {
                     0,
                     CLEARTYPE_QUALITY.into(),
                     0,
-                    wide("Segoe UI").as_ptr(),
+                    wide(self.appearance.get().family()).as_ptr(),
                 )
             });
         let previous = self.fonts.replace(fonts);
@@ -191,7 +203,7 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn open() -> Result<Self, String> {
+    pub fn open(appearance: Appearance) -> Result<Self, String> {
         unsafe {
             let instance = GetModuleHandleW(null());
             let name = wide("PulsoControlPanel");
@@ -205,6 +217,7 @@ impl Panel {
                 },
                 icon_owned: !icon.is_null(),
                 tray: Cell::new(false),
+                appearance: Cell::new(appearance),
                 background: CreateSolidBrush(BACK),
                 card: CreateSolidBrush(CARD),
                 controls: RefCell::new(Vec::new()),
@@ -345,6 +358,33 @@ impl Panel {
         }
     }
 
+    pub fn set_appearance(&self, appearance: Appearance) {
+        self.state.appearance.set(appearance);
+        unsafe {
+            self.state.layout(GetDpiForWindow(self.window).max(96));
+            RedrawWindow(
+                self.window,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            );
+        }
+    }
+
+    pub fn set_updating(&self, updating: bool) {
+        self.update_text(
+            UPDATE,
+            if updating {
+                "Buscando…"
+            } else {
+                "Buscar atualizações"
+            },
+        );
+        unsafe {
+            EnableWindow(GetDlgItem(self.window, UPDATE as i32), i32::from(!updating));
+        }
+    }
+
     fn update_text(&self, id: usize, value: &str) {
         unsafe { SetDlgItemTextW(self.window, id as i32, wide(value).as_ptr()) };
     }
@@ -374,7 +414,9 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let id = w & 0xffff;
                 if id == HIDE {
                     hide_to_tray(window, state);
-                } else if matches!(id, TOGGLE | QUIT | PREPARE | CPU_HELP) {
+                } else if id == APPEARANCE {
+                    appearance_menu(window, state.appearance.get());
+                } else if matches!(id, TOGGLE | QUIT | PREPARE | CPU_HELP | UPDATE) {
                     PostMessageW(window, ACTION, id, 0);
                 }
                 0
@@ -393,6 +435,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let canvas = Canvas {
                     dc,
                     dpi: GetDpiForWindow(window).max(96) as i32,
+                    font: state.appearance.get().family(),
                 };
                 canvas.round((24, 98, 536, 116), 18, CARD);
                 canvas.round((24, 225, 536, 104), 18, CARD);
@@ -410,7 +453,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let on_card = item.is_some_and(Item::on_card);
                 let ink = match item.map(|item| item.font) {
                     Some(0 | 2 | 4) => WHITE,
-                    Some(3) => ACCENT,
+                    Some(3) => state.appearance.get().accent(),
                     _ => MUTED,
                 };
                 SetTextColor(dc, ink);
@@ -423,7 +466,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
             }
             WM_DRAWITEM => {
                 if let Some(item) = (l as *const DRAWITEMSTRUCT).as_ref() {
-                    draw_button(window, item);
+                    draw_button(window, item, state.appearance.get());
                 }
                 1
             }
@@ -453,11 +496,12 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
     }
 }
 
-fn draw_button(window: HWND, item: &DRAWITEMSTRUCT) {
+fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, appearance: Appearance) {
     let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
     let canvas = Canvas {
         dc: item.hDC,
         dpi: 96,
+        font: appearance.family(),
     };
     let rect = item.rcItem;
     let bounds = (
@@ -470,8 +514,8 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT) {
     let primary = matches!(item.CtlID as usize, HIDE | PREPARE);
     let pressed = item.itemState & ODS_SELECTED != 0;
     let color = match (primary, pressed) {
-        (true, true) => rgb(111, 205, 183),
-        (true, false) => ACCENT,
+        (true, true) => blend_accent(appearance.accent()),
+        (true, false) => appearance.accent(),
         (false, true) => rgb(61, 80, 95),
         (false, false) => LINE,
     };
@@ -507,6 +551,80 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT) {
         }
         if !previous.is_null() {
             SelectObject(item.hDC, previous);
+        }
+    }
+}
+
+fn blend_accent(accent: COLORREF) -> COLORREF {
+    let channel = |shift: u32| (((accent >> shift) & 255u32) * 4u32 / 5u32) as u8;
+    rgb(channel(0), channel(8), channel(16))
+}
+
+pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
+    if (COLOR_BASE..COLOR_BASE + COLORS.len()).contains(&id) {
+        appearance.color = id - COLOR_BASE;
+    } else if (FONT_BASE..FONT_BASE + FONTS.len()).contains(&id) {
+        appearance.font = id - FONT_BASE;
+    } else {
+        return false;
+    }
+    true
+}
+
+fn appearance_menu(window: HWND, appearance: Appearance) {
+    unsafe {
+        let menu = CreatePopupMenu();
+        if menu.is_null() {
+            return;
+        }
+        AppendMenuW(
+            menu,
+            MF_STRING | MF_DISABLED,
+            0,
+            wide("Cor de destaque").as_ptr(),
+        );
+        for (index, (name, _)) in COLORS.iter().enumerate() {
+            let checked = if index == appearance.color {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+            AppendMenuW(
+                menu,
+                MF_STRING | checked,
+                COLOR_BASE + index,
+                wide(name).as_ptr(),
+            );
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, wide("Fonte").as_ptr());
+        for (index, name) in FONTS.iter().enumerate() {
+            let checked = if index == appearance.font {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            };
+            AppendMenuW(
+                menu,
+                MF_STRING | checked,
+                FONT_BASE + index,
+                wide(name).as_ptr(),
+            );
+        }
+        let mut anchor: RECT = zeroed();
+        GetWindowRect(GetDlgItem(window, APPEARANCE as i32), &mut anchor);
+        let selected = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD,
+            anchor.left,
+            anchor.bottom,
+            0,
+            window,
+            null(),
+        );
+        DestroyMenu(menu);
+        if selected != 0 {
+            PostMessageW(window, ACTION, selected as usize, 0);
         }
     }
 }

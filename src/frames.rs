@@ -65,7 +65,6 @@ struct Chain {
 pub struct FrameStats {
     pub fps: Option<f64>,
     pub frame_ms: Option<f64>,
-    pub count: u64,
     pub history: Vec<f64>,
 }
 
@@ -105,7 +104,7 @@ impl Frames {
                     .intervals
                     .iter()
                     .rev()
-                    .take_while(|(time, _)| latest - time <= 0.5)
+                    .take_while(|(time, _)| latest - time <= 0.25)
                     .count()
             })
         };
@@ -125,7 +124,6 @@ impl Frames {
         Some(FrameStats {
             fps: (total > 0.0).then(|| 1000.0 * count as f64 / total),
             frame_ms: chain.intervals.back().map(|&(_, ms)| ms),
-            count: chain.count,
             history: chain.intervals.iter().map(|&(_, ms)| ms).collect(),
         })
     }
@@ -142,11 +140,24 @@ mod tests {
         let mut frames = Frames::default();
         read_capture(&data[..], |chain, at, ms| frames.push(chain, at, ms, now)).unwrap();
         let stats = frames.snapshot(now).unwrap();
-        assert_eq!(stats.count, 3);
+        assert_eq!(frames.chains[b"a".as_slice()].count, 3);
         assert_eq!(stats.fps, Some(100.0));
         assert_eq!(stats.frame_ms, Some(12.0));
         assert_eq!(stats.history, vec![8.0, 12.0]);
         assert!(frames.snapshot(now + Duration::from_secs(2)).is_none());
+    }
+
+    #[test]
+    fn fps_responds_to_recent_intervals_without_shortening_the_chart() {
+        let now = Instant::now();
+        let mut frames = Frames::default();
+        frames.push(b"primary", 1.0, 40.0, now);
+        frames.push(b"primary", 1.275, 10.0, now);
+        frames.push(b"primary", 1.285, 10.0, now);
+        let stats = frames.snapshot(now).unwrap();
+        assert_eq!(stats.fps, Some(100.0));
+        assert_eq!(stats.frame_ms, Some(10.0));
+        assert_eq!(stats.history, vec![40.0, 10.0, 10.0]);
     }
 
     #[test]
@@ -156,7 +167,7 @@ mod tests {
         frames.push(b"primary", 0.01, 10.0, now);
         frames.push(b"primary", 3.01, 3000.0, now + Duration::from_secs(3));
         let stats = frames.snapshot(now + Duration::from_secs(3)).unwrap();
-        assert_eq!(stats.count, 2);
+        assert_eq!(frames.chains[b"primary".as_slice()].count, 2);
         assert_eq!(stats.fps, None);
         assert!(stats.history.is_empty());
     }

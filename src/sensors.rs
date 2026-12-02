@@ -8,12 +8,20 @@ use windows_sys::Win32::System::Threading::GetSystemTimes;
 #[derive(Default)]
 pub struct SystemSensors {
     previous: Option<[u64; 3]>,
+    last_refresh: Option<Instant>,
     pub cpu_percent: Option<f64>,
     pub ram_gib: Option<f64>,
 }
 
 impl SystemSensors {
-    pub fn refresh(&mut self) {
+    pub fn refresh(&mut self, now: Instant) {
+        if self
+            .last_refresh
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.last_refresh = Some(now);
         unsafe {
             let mut times: [FILETIME; 3] = zeroed();
             let [idle, kernel, user] = &mut times;
@@ -25,8 +33,11 @@ impl SystemSensors {
                         std::array::from_fn(|i| current[i].saturating_sub(previous[i]));
                     let total = kernel + user;
                     if total != 0 {
-                        self.cpu_percent =
-                            Some(100.0 * total.saturating_sub(idle) as f64 / total as f64);
+                        let latest = 100.0 * total.saturating_sub(idle) as f64 / total as f64;
+                        self.cpu_percent = Some(
+                            self.cpu_percent
+                                .map_or(latest, |previous| previous + 0.55 * (latest - previous)),
+                        );
                     }
                 }
             } else {

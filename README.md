@@ -1,4 +1,4 @@
-# Pulso 0.3
+# Pulso 0.4
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -15,13 +15,19 @@ Minimizar a janela, clicar em **Recolher** ou fechar pelo **X** mantém o Pulso 
 
 Se o painel indicar que a captura parou, selecione novamente o jogo com **Ctrl + Shift + F8**. Se a captura não iniciar, encerre o Pulso e abra `Pulso.exe` com **Executar como administrador**. Use janela ou tela cheia sem bordas para exibir o overlay.
 
+## Aparência e atualizações
+
+- Em **Aparência**, escolha a cor de destaque e a fonte do painel e do overlay. O Pulso salva a escolha para o usuário atual.
+- Em **Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o ZIP antes de pedir sua confirmação. Ao confirmar, ele substitui os arquivos da própria pasta e reabre. A pasta `dependencias` e as preferências são preservadas.
+- Para acessar as versões no repositório privado, instale o [GitHub CLI](https://cli.github.com/) uma vez e execute `gh auth login --hostname github.com --web` no Terminal com a conta autorizada. Se acabou de instalar o GitHub CLI, reabra o Terminal e o Pulso. A primeira instalação com o atualizador é feita pelo ZIP da versão 0.4 ou posterior.
+
 ## O que as métricas mostram
 
-- **FPS e tempo de frame** vêm das apresentações do processo selecionado via PresentMon (ETW). O FPS usa a média dos intervalos recentes e o número em ms mostra o último intervalo. O gráfico mostra até 90 amostras. O contador acompanha as apresentações observadas na cadeia de apresentação escolhida, incluindo quadros que podem não ter chegado ao monitor.
+- **FPS e tempo de frame** vêm das apresentações do processo selecionado via PresentMon (ETW). O FPS usa a média dos intervalos recentes e o número em ms mostra o último intervalo. O gráfico mostra até 90 amostras. O FPS acompanha as apresentações da aplicação. Algumas apresentações podem não ter chegado ao monitor.
 - **CPU e RAM** indicam uso global do sistema. O uso de RAM considera a memória física em uso.
 - **GPU e VRAM** indicam uso global do adaptador selecionado pelos sensores. Em PCs com várias GPUs, o Pulso mostra a GPU com maior uso na amostra. VRAM é memória dedicada em uso.
 - **Potência da CPU e da GPU** é exibida em watts, conforme os sensores disponíveis. O valor da GPU pode representar a placa ou o chip, dependendo do sensor. Métricas indisponíveis aparecem como `—`. Para a CPU, o painel informa se falta o driver [PawnIO](https://pawnio.eu/) usado pelo LibreHardwareMonitor. Se o driver estiver instalado e a leitura continuar indisponível, reabra o Pulso como administrador. Alguns processadores não expõem essa leitura.
-- O overlay atualiza quatro vezes por segundo e o auxiliar de sensores consulta o hardware aproximadamente uma vez por segundo. O Pulso usa uma janela Win32 sobreposta e coleta os frames fora do processo do jogo.
+- O FPS e o tempo de frame são apresentados até dez vezes por segundo. O FPS usa uma janela de 250 ms. O uso da CPU é recalculado uma vez por segundo e suavizado entre leituras. O auxiliar de sensores consulta o hardware aproximadamente uma vez por segundo. O Pulso usa uma janela Win32 sobreposta e coleta os frames fora do processo do jogo.
 
 ## Compilar o código-fonte
 

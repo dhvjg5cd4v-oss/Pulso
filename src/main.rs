@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod appearance;
 #[cfg(any(windows, test))]
 mod frames;
 #[cfg(windows)]
@@ -8,6 +10,8 @@ mod overlay;
 mod panel;
 #[cfg(windows)]
 mod sensors;
+#[cfg(windows)]
+mod updater;
 
 #[cfg(windows)]
 fn main() {

@@ -1,6 +1,8 @@
+use crate::appearance::Appearance;
 use crate::frames::{FrameStats, Frames, read_capture};
 use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
+use crate::updater::{Update, UpdateEvent};
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Error};
 use std::mem::{size_of, zeroed};
@@ -9,6 +11,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -172,6 +175,7 @@ impl Drop for SensorProcess {
 
 #[derive(Default)]
 struct View {
+    appearance: Appearance,
     dpi: i32,
     frames: Option<FrameStats>,
     cpu_percent: Option<f64>,
@@ -235,14 +239,17 @@ pub fn run() -> Result<(), String> {
         .to_owned();
     let presentmon = root.join("dependencias/PresentMon.exe");
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let mut appearance = Appearance::load();
     let view = RefCell::new(View {
+        appearance,
         dpi: 96,
         demo,
         ..View::default()
     });
     let window = create_window(&view)?;
     let _window_guard = WindowGuard(window);
-    let mut panel = Panel::open()?;
+    let mut panel = Panel::open(appearance)?;
+    let mut updater = None::<Update>;
     let mut capture = None::<Capture>;
     let mut system = SystemSensors::default();
     let mut hardware = None;
@@ -264,7 +271,7 @@ pub fn run() -> Result<(), String> {
     );
 
     unsafe {
-        if SetTimer(window, 1, 250, None) == 0 {
+        if SetTimer(window, 1, 100, None) == 0 {
             return Err(format!(
                 "Não foi possível iniciar o monitoramento: {}",
                 Error::last_os_error()
@@ -283,6 +290,17 @@ pub fn run() -> Result<(), String> {
                 WM_HOTKEY if event.wParam == TOGGLE => enabled = !enabled,
                 panel::ACTION if event.wParam == panel::TOGGLE => enabled = !enabled,
                 panel::ACTION if event.wParam == panel::CPU_HELP => show_cpu_help(panel.window),
+                panel::ACTION if event.wParam == panel::UPDATE => {
+                    if updater.is_none() {
+                        match Update::start(&root, demo) {
+                            Ok(update) => {
+                                updater = Some(update);
+                                panel.set_updating(true);
+                            }
+                            Err(error) => message(&error),
+                        }
+                    }
+                }
                 panel::ACTION if event.wParam == panel::PREPARE => {
                     let setup = root.join("Preparar.cmd");
                     let file: Vec<u16> = setup.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -317,6 +335,17 @@ pub fn run() -> Result<(), String> {
                         }
                     }
                 }
+                panel::ACTION => {
+                    if panel::apply_appearance_choice(&mut appearance, event.wParam) {
+                        view.borrow_mut().appearance = appearance;
+                        panel.set_appearance(appearance);
+                        if let Err(error) = appearance.save() {
+                            message(&format!(
+                                "A aparência foi aplicada, mas não pôde ser salva. {error}"
+                            ));
+                        }
+                    }
+                }
                 WM_TIMER => {}
                 _ => {
                     let panel_message =
@@ -326,6 +355,45 @@ pub fn run() -> Result<(), String> {
                         DispatchMessageW(&event);
                     }
                     continue;
+                }
+            }
+
+            if let Some(update) = updater.as_mut() {
+                let outcome = match update.events.try_recv() {
+                    Ok(event) => Some(event),
+                    Err(TryRecvError::Disconnected) => Some(UpdateEvent::Error(
+                        "O atualizador foi encerrado antes de responder.".into(),
+                    )),
+                    Err(TryRecvError::Empty) => None,
+                };
+                if let Some(outcome) = outcome {
+                    match outcome {
+                        UpdateEvent::Ready(version) => {
+                            let prompt = format!(
+                                "A versão {version} está pronta. Instalar agora e reabrir o Pulso?"
+                            );
+                            let choice = MessageBoxW(
+                                panel.window,
+                                wide(&prompt).as_ptr(),
+                                wide("Atualização do Pulso").as_ptr(),
+                                MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND,
+                            );
+                            if choice == IDYES {
+                                match update.confirm() {
+                                    Ok(()) => break,
+                                    Err(error) => message(&format!(
+                                        "Não foi possível confirmar a instalação. {error}"
+                                    )),
+                                }
+                            }
+                        }
+                        UpdateEvent::Current => {
+                            message("Você já está usando a versão mais recente do Pulso.")
+                        }
+                        UpdateEvent::Error(reason) => message(&reason),
+                    }
+                    updater = None;
+                    panel.set_updating(false);
                 }
             }
 
@@ -341,7 +409,7 @@ pub fn run() -> Result<(), String> {
                     update_demo(&mut view, start.elapsed().as_secs_f64());
                 } else if let Some(capture) = &capture {
                     if enabled {
-                        system.refresh();
+                        system.refresh(Instant::now());
                     }
                     view.cpu_percent = system.cpu_percent;
                     view.ram_gib = system.ram_gib;
@@ -363,7 +431,7 @@ pub fn run() -> Result<(), String> {
                     } else if view.frames.is_none()
                         && capture.started.elapsed() >= Duration::from_secs(5)
                     {
-                        "Sem frames · selecione o jogo com F8".into()
+                        "Sem frames · Ctrl + Shift + F8".into()
                     } else if view.frames.is_none() {
                         "Aguardando frames do jogo…".into()
                     } else if view.hardware.cpu_watts.is_none() {
@@ -634,12 +702,12 @@ pub(crate) const BACK: COLORREF = rgb(18, 22, 29);
 pub(crate) const CARD: COLORREF = rgb(27, 34, 44);
 pub(crate) const WHITE: COLORREF = rgb(239, 246, 250);
 pub(crate) const MUTED: COLORREF = rgb(168, 184, 199);
-pub(crate) const ACCENT: COLORREF = rgb(138, 234, 211);
 pub(crate) const LINE: COLORREF = rgb(52, 66, 81);
 
 pub(crate) struct Canvas {
     pub(crate) dc: HDC,
     pub(crate) dpi: i32,
+    pub(crate) font: &'static str,
 }
 
 impl Canvas {
@@ -702,7 +770,7 @@ impl Canvas {
                 0,
                 ANTIALIASED_QUALITY.into(),
                 0,
-                wide("Segoe UI").as_ptr(),
+                wide(self.font).as_ptr(),
             )
         };
         let mut rect = RECT {
@@ -734,7 +802,7 @@ impl Canvas {
         }
     }
 
-    fn chart(&self, history: &[f64]) {
+    fn chart(&self, history: &[f64], accent: COLORREF) {
         self.fill(24, 146, 282, 1, LINE);
         self.fill(24, 134, 282, 1, LINE);
         if history.len() < 2 {
@@ -754,7 +822,7 @@ impl Canvas {
             })
             .collect();
         unsafe {
-            let pen = CreatePen(PS_SOLID, scale(1, self.dpi), ACCENT);
+            let pen = CreatePen(PS_SOLID, scale(1, self.dpi), accent);
             if !pen.is_null() {
                 let previous = SelectObject(self.dc, pen);
                 Polyline(self.dc, points.as_ptr(), points.len() as i32);
@@ -773,16 +841,17 @@ fn metric(value: Option<f64>, precision: usize, unit: &str) -> String {
 }
 
 fn draw(dc: HDC, view: &View) {
-    let canvas = Canvas { dc, dpi: view.dpi };
+    let canvas = Canvas {
+        dc,
+        dpi: view.dpi,
+        font: view.appearance.family(),
+    };
+    let accent = view.appearance.accent();
     let h = &view.hardware;
     let frames = view.frames.as_ref();
     canvas.fill(0, 0, WIDTH, HEIGHT, BACK);
-    canvas.round((14, 17, 8, 8), 8, ACCENT);
+    canvas.round((14, 17, 8, 8), 8, accent);
     canvas.text((29, 12, 100), 14, 700, WHITE, "Pulso");
-    let count = frames
-        .map(|f| format!("{} frames", f.count))
-        .unwrap_or_else(|| "Aguardando captura".into());
-    canvas.text((187, 14, 129), 12, 400, MUTED, &count);
 
     canvas.round((14, 40, 146, 72), 14, CARD);
     canvas.round((170, 40, 146, 72), 14, CARD);
@@ -792,7 +861,7 @@ fn draw(dc: HDC, view: &View) {
         (25, 62, 137),
         30,
         600,
-        ACCENT,
+        accent,
         &metric(frames.and_then(|f| f.fps), 0, ""),
     );
     canvas.text(
@@ -803,7 +872,7 @@ fn draw(dc: HDC, view: &View) {
         &metric(frames.and_then(|f| f.frame_ms), 2, " ms"),
     );
 
-    canvas.chart(frames.map_or(&[], |frames| &frames.history));
+    canvas.chart(frames.map_or(&[], |frames| &frames.history), accent);
     for (x, y, label, value) in [
         (
             14,
@@ -850,10 +919,9 @@ fn update_demo(view: &mut View, seconds: f64) {
     view.frames = Some(FrameStats {
         fps: Some(1000.0 * history.len() as f64 / history.iter().sum::<f64>()),
         frame_ms: history.last().copied(),
-        count: (seconds * 118.0) as u64,
         history,
     });
-    view.cpu_percent = Some(38.0 + seconds.sin() * 6.0);
+    view.cpu_percent = Some(38.0 + seconds.floor().sin() * 6.0);
     view.ram_gib = Some(11.2);
     view.hardware.cpu_watts = Some(46.2);
     view.hardware.gpu_percent = Some(92.0 + seconds.cos() * 4.0);

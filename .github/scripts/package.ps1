@@ -20,7 +20,7 @@ $archive = Join-Path $dist "Pulso-$version-Windows-x64.zip"
 New-Item -ItemType Directory -Path $dist, $source -Force | Out-Null
 try {
     Copy-Item -LiteralPath (Join-Path $root 'target/release/pulso.exe') -Destination (Join-Path $app 'Pulso.exe')
-    foreach ($file in 'Preparar.cmd', 'Preparar.ps1', 'Sensores.ps1', 'Demonstracao.cmd') {
+    foreach ($file in 'Preparar.cmd', 'Preparar.ps1', 'Sensores.ps1', 'Demonstracao.cmd', 'Atualizar.ps1') {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $app
     }
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination (Join-Path $app 'LEIA-ME.md')
