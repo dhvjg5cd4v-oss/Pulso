@@ -1,5 +1,6 @@
 use crate::appearance::Appearance;
 use crate::frames::{FrameStats, Frames, read_capture};
+use crate::hotkeys::{Chord, EXIT, Hotkeys, SELECT, TOGGLE};
 use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
 use crate::updater::{Update, UpdateEvent};
@@ -27,9 +28,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const WIDTH: i32 = 330;
 const HEIGHT: i32 = 292;
 const CORNER: i32 = 18;
-const SELECT: usize = 1;
-const TOGGLE: usize = 2;
-const EXIT: usize = 3;
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -231,6 +229,7 @@ fn game_area(window: HWND) -> Option<RECT> {
 }
 
 pub fn run() -> Result<(), String> {
+    let _instance = Instance::open()?;
     let demo = std::env::args_os().any(|arg| arg == "--demo");
     let root = std::env::current_exe()
         .map_err(|e| e.to_string())?
@@ -249,6 +248,9 @@ pub fn run() -> Result<(), String> {
     let window = create_window(&view)?;
     let _window_guard = WindowGuard(window);
     let mut panel = Panel::open(appearance)?;
+    let mut hotkeys = Hotkeys::open(window);
+    let mut editing_shortcut = None;
+    panel.set_shortcuts(&hotkeys.labels(), None);
     let mut updater = None::<Update>;
     let mut capture = None::<Capture>;
     let mut system = SystemSensors::default();
@@ -284,10 +286,37 @@ pub fn run() -> Result<(), String> {
                 0 => break,
                 _ => {}
             }
+            if editing_shortcut.is_some() && GetForegroundWindow() != panel.window {
+                editing_shortcut = None;
+                panel.set_shortcuts(&hotkeys.labels(), None);
+            }
+            let global_action = (event.message == WM_HOTKEY)
+                .then(|| hotkeys.action(event.wParam))
+                .flatten();
+            if let Some(action) = editing_shortcut {
+                if matches!(event.message, WM_KEYDOWN | WM_SYSKEYDOWN | WM_HOTKEY) {
+                    let escape = event.message != WM_HOTKEY && event.wParam == VK_ESCAPE as usize;
+                    let chord = if event.message == WM_HOTKEY {
+                        global_action.map(|action| hotkeys.chord(action))
+                    } else {
+                        Chord::from_key(event.wParam as u32)
+                    };
+                    if escape || chord.is_some() {
+                        editing_shortcut = None;
+                        if let Some(chord) = chord.filter(|_| !escape) {
+                            if let Err(error) = hotkeys.change(action, chord) {
+                                message(&error);
+                            }
+                        }
+                        panel.set_shortcuts(&hotkeys.labels(), None);
+                    }
+                    continue;
+                }
+            }
             match event.message {
-                WM_HOTKEY if event.wParam == EXIT => break,
+                WM_HOTKEY if global_action == Some(EXIT) => break,
                 panel::ACTION if event.wParam == panel::QUIT => break,
-                WM_HOTKEY if event.wParam == TOGGLE => enabled = !enabled,
+                WM_HOTKEY if global_action == Some(TOGGLE) => enabled = !enabled,
                 panel::ACTION if event.wParam == panel::TOGGLE => enabled = !enabled,
                 panel::ACTION if event.wParam == panel::CPU_HELP => show_cpu_help(panel.window),
                 panel::ACTION if event.wParam == panel::UPDATE => {
@@ -318,7 +347,7 @@ pub fn run() -> Result<(), String> {
                         );
                     }
                 }
-                WM_HOTKEY if event.wParam == SELECT && !demo && presentmon.is_file() => {
+                WM_HOTKEY if global_action == Some(SELECT) && !demo && presentmon.is_file() => {
                     if let Some((_, pid)) = foreground() {
                         capture = None;
                         match Capture::start(&presentmon, pid) {
@@ -335,8 +364,18 @@ pub fn run() -> Result<(), String> {
                         }
                     }
                 }
+                panel::ACTION if event.wParam == panel::RESET_SHORTCUTS => {
+                    editing_shortcut = None;
+                    if let Err(error) = hotkeys.reset() {
+                        message(&error);
+                    }
+                    panel.set_shortcuts(&hotkeys.labels(), None);
+                }
                 panel::ACTION => {
-                    if panel::apply_appearance_choice(&mut appearance, event.wParam) {
+                    if let Some(action) = panel::shortcut_action(event.wParam) {
+                        editing_shortcut = Some(action);
+                        panel.set_shortcuts(&hotkeys.labels(), editing_shortcut);
+                    } else if panel::apply_appearance_choice(&mut appearance, event.wParam) {
                         view.borrow_mut().appearance = appearance;
                         panel.set_appearance(appearance);
                         if let Err(error) = appearance.save() {
@@ -431,7 +470,7 @@ pub fn run() -> Result<(), String> {
                     } else if view.frames.is_none()
                         && capture.started.elapsed() >= Duration::from_secs(5)
                     {
-                        "Sem frames · Ctrl + Shift + F8".into()
+                        format!("Sem frames · {}", hotkeys.chord(SELECT))
                     } else if view.frames.is_none() {
                         "Aguardando frames do jogo…".into()
                     } else if view.hardware.cpu_watts.is_none() {
@@ -581,15 +620,39 @@ Abrir o site oficial do PawnIO?").as_ptr(),
     }
 }
 
+struct Instance(HANDLE);
+
+impl Instance {
+    fn open() -> Result<Self, String> {
+        unsafe {
+            let handle = CreateMutexW(null(), 0, wide(r"Local\Pulso.Instance").as_ptr());
+            let error = GetLastError();
+            if handle.is_null() {
+                return Err(Error::from_raw_os_error(error as i32).to_string());
+            }
+            let instance = Self(handle);
+            if error == ERROR_ALREADY_EXISTS {
+                return Err(
+                    "O Pulso já está aberto. Procure o ícone na área de notificação.".into(),
+                );
+            }
+            Ok(instance)
+        }
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
 struct WindowGuard(HWND);
 
 impl Drop for WindowGuard {
     fn drop(&mut self) {
         unsafe {
             KillTimer(self.0, 1);
-            for id in [SELECT, TOGGLE, EXIT] {
-                UnregisterHotKey(self.0, id as i32);
-            }
             DestroyWindow(self.0);
         }
     }
@@ -632,17 +695,6 @@ fn create_window(view: &RefCell<View>) -> Result<HWND, String> {
         );
         if SetLayeredWindowAttributes(window, 0, 237, LWA_ALPHA) == 0 {
             return Err(Error::last_os_error().to_string());
-        }
-        for (id, key) in [(SELECT, VK_F8), (TOGGLE, VK_F10), (EXIT, VK_F11)] {
-            if RegisterHotKey(
-                window,
-                id as i32,
-                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-                u32::from(key),
-            ) == 0
-            {
-                return Err("Ctrl + Shift + F8, F10 ou F11 já está em uso. Feche o outro aplicativo e reabra o Pulso.".into());
-            }
         }
         std::mem::forget(guard);
         Ok(window)

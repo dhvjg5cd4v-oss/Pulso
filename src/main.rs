@@ -5,6 +5,8 @@ mod appearance;
 #[cfg(any(windows, test))]
 mod frames;
 #[cfg(windows)]
+mod hotkeys;
+#[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
 mod panel;

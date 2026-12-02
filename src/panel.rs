@@ -1,4 +1,5 @@
 use crate::appearance::{Appearance, COLORS, FONTS};
+use crate::hotkeys::ACTIONS;
 use crate::overlay::{BACK, CARD, Canvas, LINE, MUTED, WHITE, message, rgb, wide};
 use std::cell::{Cell, RefCell};
 use std::io::Error;
@@ -24,6 +25,9 @@ const OPEN: usize = 105;
 pub const CPU_HELP: usize = 106;
 const APPEARANCE: usize = 107;
 pub const UPDATE: usize = 108;
+pub const RESET_SHORTCUTS: usize = 109;
+pub const SHORTCUT_BASE: usize = 110;
+const SHORTCUT_HINT: usize = 204;
 const COLOR_BASE: usize = 300;
 const FONT_BASE: usize = 310;
 const STATUS: usize = 201;
@@ -53,14 +57,15 @@ impl Item {
     }
 
     fn is_button(self) -> bool {
-        matches!(
-            self.id,
-            PREPARE | TOGGLE | CPU_HELP | APPEARANCE | UPDATE | HIDE | QUIT
-        )
+        shortcut_action(self.id).is_some()
+            || matches!(
+                self.id,
+                PREPARE | TOGGLE | CPU_HELP | APPEARANCE | UPDATE | HIDE | QUIT | RESET_SHORTCUTS
+            )
     }
 
     fn on_card(self) -> bool {
-        (105..320).contains(&self.bounds.1)
+        (105..343).contains(&self.bounds.1)
     }
 }
 
@@ -72,12 +77,14 @@ const ITEMS: &[Item] = &[
     Item::new(DETAIL, "", (42, 158, 487, 19), 1),
     Item::new(CPU_DETAIL, "", (42, 182, 361, 21), 1),
     Item::new(CPU_HELP, "Ajuda com a CPU", (413, 175, 130, 27), 4),
-    Item::new(0, "Ctrl + Shift + F8", (42, 237, 156, 21), 4),
-    Item::new(0, "Selecionar o jogo em foco", (218, 237, 324, 21), 1),
-    Item::new(0, "Ctrl + Shift + F10", (42, 267, 156, 21), 4),
-    Item::new(0, "Mostrar ou ocultar o overlay", (218, 267, 324, 21), 1),
-    Item::new(0, "Ctrl + Shift + F11", (42, 297, 156, 21), 4),
-    Item::new(0, "Encerrar o Pulso", (218, 297, 324, 21), 1),
+    Item::new(SHORTCUT_BASE + 0, "", (42, 234, 205, 26), 4),
+    Item::new(0, "Selecionar o jogo em foco", (263, 237, 280, 21), 1),
+    Item::new(SHORTCUT_BASE + 1, "", (42, 264, 205, 26), 4),
+    Item::new(0, "Mostrar ou ocultar o overlay", (263, 267, 280, 21), 1),
+    Item::new(SHORTCUT_BASE + 2, "", (42, 294, 205, 26), 4),
+    Item::new(0, "Encerrar o Pulso", (263, 297, 280, 21), 1),
+    Item::new(SHORTCUT_HINT, "", (42, 324, 501, 18), 3),
+    Item::new(RESET_SHORTCUTS, "Restaurar atalhos", (376, 349, 184, 36), 4),
     Item::new(APPEARANCE, "Aparência", (24, 349, 131, 36), 4),
     Item::new(UPDATE, "Buscar atualizações", (167, 349, 197, 36), 4),
     Item::new(PREPARE, "Preparar", (24, 406, 100, 37), 4),
@@ -89,7 +96,6 @@ const ITEMS: &[Item] = &[
 struct State {
     taskbar_created: u32,
     icon: HICON,
-    icon_owned: bool,
     tray: Cell<bool>,
     appearance: Cell<Appearance>,
     background: HBRUSH,
@@ -181,9 +187,6 @@ impl Drop for State {
             if !self.card.is_null() {
                 DeleteObject(self.card);
             }
-            if self.icon_owned {
-                DestroyIcon(self.icon);
-            }
         }
     }
 }
@@ -207,7 +210,7 @@ impl Panel {
         unsafe {
             let instance = GetModuleHandleW(null());
             let name = wide("PulsoControlPanel");
-            let icon = make_icon(instance);
+            let icon = LoadIconW(instance, 1usize as *const u16);
             let state = Box::new(State {
                 taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
                 icon: if icon.is_null() {
@@ -215,7 +218,6 @@ impl Panel {
                 } else {
                     icon
                 },
-                icon_owned: !icon.is_null(),
                 tray: Cell::new(false),
                 appearance: Cell::new(appearance),
                 background: CreateSolidBrush(BACK),
@@ -358,6 +360,27 @@ impl Panel {
         }
     }
 
+    pub fn set_shortcuts(&self, labels: &[String; ACTIONS], editing: Option<usize>) {
+        for (action, label) in labels.iter().enumerate() {
+            self.update_text(
+                SHORTCUT_BASE + action,
+                if editing == Some(action) {
+                    "Pressione o atalho…"
+                } else {
+                    label
+                },
+            );
+        }
+        self.update_text(
+            SHORTCUT_HINT,
+            if editing.is_some() {
+                "Ctrl, Alt ou Shift + letra, número ou F1–F24 (exceto F12). Esc cancela."
+            } else {
+                "Clique em um atalho para alterá-lo."
+            },
+        );
+    }
+
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.appearance.set(appearance);
         unsafe {
@@ -416,7 +439,12 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     hide_to_tray(window, state);
                 } else if id == APPEARANCE {
                     appearance_menu(window, state.appearance.get());
-                } else if matches!(id, TOGGLE | QUIT | PREPARE | CPU_HELP | UPDATE) {
+                } else if shortcut_action(id).is_some()
+                    || matches!(
+                        id,
+                        TOGGLE | QUIT | PREPARE | CPU_HELP | UPDATE | RESET_SHORTCUTS
+                    )
+                {
                     PostMessageW(window, ACTION, id, 0);
                 }
                 0
@@ -438,7 +466,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     font: state.appearance.get().family(),
                 };
                 canvas.round((24, 98, 536, 116), 18, CARD);
-                canvas.round((24, 225, 536, 104), 18, CARD);
+                canvas.round((24, 225, 536, 120), 18, CARD);
                 EndPaint(window, &paint);
                 0
             }
@@ -496,6 +524,12 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
     }
 }
 
+pub fn shortcut_action(id: usize) -> Option<usize> {
+    (SHORTCUT_BASE..SHORTCUT_BASE + ACTIONS)
+        .contains(&id)
+        .then(|| id - SHORTCUT_BASE)
+}
+
 fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, appearance: Appearance) {
     let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
     let canvas = Canvas {
@@ -510,7 +544,7 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, appearance: Appearance) {
         rect.right - rect.left,
         rect.bottom - rect.top,
     );
-    let on_card = item.CtlID as usize == CPU_HELP;
+    let on_card = item.CtlID as usize == CPU_HELP || shortcut_action(item.CtlID as usize).is_some();
     let primary = matches!(item.CtlID as usize, HIDE | PREPARE);
     let pressed = item.itemState & ODS_SELECTED != 0;
     let color = match (primary, pressed) {
@@ -680,39 +714,5 @@ fn tray_menu(window: HWND) {
             }
             _ => {}
         }
-    }
-}
-
-fn make_icon(instance: HINSTANCE) -> HICON {
-    let mut pixels = [0u32; 1024];
-    let mut mask = [0xffu8; 128];
-    for y in 0usize..32 {
-        for x in 0usize..32 {
-            let dx = x.abs_diff(x.clamp(8, 23));
-            let dy = y.abs_diff(y.clamp(8, 23));
-            if dx * dx + dy * dy <= 36 {
-                let beat = match x {
-                    10..=12 => 13,
-                    13..=15 => 20,
-                    16..=18 => 9,
-                    19..=21 => 17,
-                    _ => 15,
-                };
-                let waveform = (6..=25).contains(&x) && y.abs_diff(beat) <= 1;
-                pixels[(31 - y) * 32 + x] = if waveform { 0xfff8f2ff } else { 0xff267762 };
-                mask[(31 - y) * 4 + x / 8] &= !(1 << (7 - x % 8));
-            }
-        }
-    }
-    unsafe {
-        CreateIcon(
-            instance,
-            32,
-            32,
-            1,
-            32,
-            mask.as_ptr(),
-            pixels.as_ptr().cast(),
-        )
     }
 }

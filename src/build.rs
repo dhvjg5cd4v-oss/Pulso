@@ -1,0 +1,111 @@
+use std::{env, fs, path::PathBuf};
+
+fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let icon = out.join("pulso.ico");
+    fs::write(&icon, icon_bytes()).expect("write Pulso icon");
+    let resource = out.join("pulso.rc");
+    let icon_path = icon.to_string_lossy().replace('\\', "/");
+    fs::write(&resource, format!("1 ICON \"{icon_path}\"\n")).expect("write Pulso resource");
+    embed_resource::compile_for(&resource, ["pulso"], embed_resource::NONE)
+        .manifest_required()
+        .expect("embed Pulso icon");
+}
+
+fn icon_bytes() -> Vec<u8> {
+    let sizes: [u8; 6] = [16, 24, 32, 48, 64, 128];
+    let mut icon = vec![0, 0, 1, 0, sizes.len() as u8, 0];
+    let mut images = Vec::new();
+    for size in sizes {
+        let dib = bitmap(size);
+        icon.extend([size, size, 0, 0, 1, 0, 32, 0]);
+        icon.extend((dib.len() as u32).to_le_bytes());
+        let offset = 6 + sizes.len() * 16 + images.len();
+        icon.extend((offset as u32).to_le_bytes());
+        images.extend(dib);
+    }
+    icon.extend(images);
+    icon
+}
+
+fn bitmap(size: u8) -> Vec<u8> {
+    let side = u32::from(size);
+    let mut dib = Vec::new();
+    for field in [
+        40,
+        side,
+        side * 2,
+        32 << 16 | 1,
+        0,
+        side * side * 4,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        dib.extend(field.to_le_bytes());
+    }
+    let stride = side.div_ceil(32) * 4;
+    let mut mask = vec![0u8; (stride * side) as usize];
+    for y in 0..side {
+        for x in 0..side {
+            let mut rgba = [0u32; 4];
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let sample =
+                        |pixel, step| (pixel as f64 + (step as f64 + 0.5) / 4.0) / side as f64;
+                    let (px, py) = (sample(x, dx), 1.0 - sample(y, dy));
+                    let edge_x = (px - 0.5).abs().max(0.30) - 0.30;
+                    let edge_y = (py - 0.5).abs().max(0.30) - 0.30;
+                    if edge_x.hypot(edge_y) <= 0.17 {
+                        let color = if pulse(px, py) {
+                            [124, 246, 205]
+                        } else {
+                            [17, 43, 41]
+                        };
+                        for (component, channel) in rgba.iter_mut().zip(color) {
+                            *component += channel;
+                        }
+                        rgba[3] += 1;
+                    }
+                }
+            }
+            let alpha = rgba[3];
+            if alpha == 0 {
+                mask[(y * stride + x / 8) as usize] |= 1 << (7 - x % 8);
+                dib.extend([0, 0, 0, 0]);
+            } else {
+                dib.extend([
+                    (rgba[2] / alpha) as u8,
+                    (rgba[1] / alpha) as u8,
+                    (rgba[0] / alpha) as u8,
+                    ((alpha * 255 + 8) / 16) as u8,
+                ]);
+            }
+        }
+    }
+    dib.extend(mask);
+    dib
+}
+
+fn pulse(x: f64, y: f64) -> bool {
+    let points: [(f64, f64); 7] = [
+        (0.16, 0.51),
+        (0.33, 0.51),
+        (0.42, 0.34),
+        (0.53, 0.69),
+        (0.65, 0.49),
+        (0.73, 0.54),
+        (0.84, 0.54),
+    ];
+    points.windows(2).any(|points| {
+        let (ax, ay) = points[0];
+        let (bx, by) = points[1];
+        let (dx, dy) = (bx - ax, by - ay);
+        let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+        (x - ax - t * dx).hypot(y - ay - t * dy) < 0.046
+    })
+}
