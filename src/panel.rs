@@ -1,12 +1,14 @@
-use crate::overlay::{message, wide};
+use crate::overlay::{ACCENT, BACK, CARD, Canvas, LINE, MUTED, WHITE, message, rgb, wide};
 use std::cell::{Cell, RefCell};
 use std::io::Error;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::SystemServices::SS_NOPREFIX;
+use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -17,9 +19,13 @@ pub const QUIT: usize = 102;
 pub const PREPARE: usize = 103;
 const HIDE: usize = 104;
 const OPEN: usize = 105;
+pub const CPU_HELP: usize = 106;
+const STATUS: usize = 201;
+const DETAIL: usize = 202;
+const CPU_DETAIL: usize = 203;
 const TRAY_EVENT: u32 = WM_APP + 2;
-const WIDTH: i32 = 488;
-const HEIGHT: i32 = 315;
+const WIDTH: i32 = 584;
+const HEIGHT: i32 = 411;
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 
 #[derive(Clone, Copy)]
@@ -30,73 +36,43 @@ struct Item {
     font: usize,
 }
 
+impl Item {
+    const fn new(id: usize, text: &'static str, bounds: (i32, i32, i32, i32), font: usize) -> Self {
+        Self {
+            id,
+            text,
+            bounds,
+            font,
+        }
+    }
+
+    fn is_button(self) -> bool {
+        matches!(self.id, PREPARE | TOGGLE | CPU_HELP | HIDE | QUIT)
+    }
+
+    fn on_card(self) -> bool {
+        (105..320).contains(&self.bounds.1)
+    }
+}
+
 const ITEMS: &[Item] = &[
-    Item {
-        id: 0,
-        text: "Pulso",
-        bounds: (22, 16, 444, 42),
-        font: 0,
-    },
-    Item {
-        id: 0,
-        text: "Monitor de desempenho para jogos",
-        bounds: (24, 63, 440, 23),
-        font: 1,
-    },
-    Item {
-        id: 0,
-        text: "",
-        bounds: (24, 101, 440, 23),
-        font: 2,
-    },
-    Item {
-        id: 0,
-        text: "",
-        bounds: (24, 128, 440, 23),
-        font: 1,
-    },
-    Item {
-        id: 0,
-        text: "Ctrl + Shift + F8     Selecionar o jogo em foco",
-        bounds: (24, 167, 440, 22),
-        font: 1,
-    },
-    Item {
-        id: 0,
-        text: "Ctrl + Shift + F10   Mostrar ou ocultar o overlay",
-        bounds: (24, 191, 440, 22),
-        font: 1,
-    },
-    Item {
-        id: 0,
-        text: "Ctrl + Shift + F11   Encerrar o Pulso",
-        bounds: (24, 215, 440, 22),
-        font: 1,
-    },
-    Item {
-        id: PREPARE,
-        text: "Preparar",
-        bounds: (24, 265, 92, 30),
-        font: 1,
-    },
-    Item {
-        id: TOGGLE,
-        text: "Ocultar overlay",
-        bounds: (126, 265, 118, 30),
-        font: 1,
-    },
-    Item {
-        id: HIDE,
-        text: "Recolher",
-        bounds: (254, 265, 111, 30),
-        font: 1,
-    },
-    Item {
-        id: QUIT,
-        text: "Encerrar",
-        bounds: (375, 265, 89, 30),
-        font: 1,
-    },
+    Item::new(0, "Pulso", (24, 18, 536, 43), 0),
+    Item::new(0, "Monitor de desempenho para jogos", (26, 65, 530, 22), 1),
+    Item::new(0, "CAPTURA", (42, 108, 483, 20), 3),
+    Item::new(STATUS, "", (42, 130, 498, 27), 2),
+    Item::new(DETAIL, "", (42, 158, 487, 19), 1),
+    Item::new(CPU_DETAIL, "", (42, 182, 361, 21), 1),
+    Item::new(CPU_HELP, "Ajuda com a CPU", (413, 175, 130, 27), 4),
+    Item::new(0, "Ctrl + Shift + F8", (42, 237, 156, 21), 4),
+    Item::new(0, "Selecionar o jogo em foco", (218, 237, 324, 21), 1),
+    Item::new(0, "Ctrl + Shift + F10", (42, 267, 156, 21), 4),
+    Item::new(0, "Mostrar ou ocultar o overlay", (218, 267, 324, 21), 1),
+    Item::new(0, "Ctrl + Shift + F11", (42, 297, 156, 21), 4),
+    Item::new(0, "Encerrar o Pulso", (218, 297, 324, 21), 1),
+    Item::new(PREPARE, "Preparar", (24, 351, 100, 37), 4),
+    Item::new(TOGGLE, "Ocultar overlay", (144, 351, 143, 37), 4),
+    Item::new(HIDE, "Recolher", (299, 351, 135, 37), 4),
+    Item::new(QUIT, "Encerrar", (446, 351, 114, 37), 4),
 ];
 
 struct State {
@@ -105,8 +81,9 @@ struct State {
     icon_owned: bool,
     tray: Cell<bool>,
     background: HBRUSH,
+    card: HBRUSH,
     controls: RefCell<Vec<(HWND, Item)>>,
-    fonts: RefCell<[HFONT; 3]>,
+    fonts: RefCell<[HFONT; 5]>,
 }
 
 impl State {
@@ -133,24 +110,25 @@ impl State {
 
     fn layout(&self, dpi: u32) {
         let s = |v| scale(v, dpi);
-        let fonts = [(32, 650), (15, 400), (16, 600)].map(|(size, weight)| unsafe {
-            CreateFontW(
-                -s(size),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.into(),
-                0,
-                0,
-                CLEARTYPE_QUALITY.into(),
-                0,
-                wide("Segoe UI").as_ptr(),
-            )
-        });
+        let fonts =
+            [(36, 700), (15, 400), (20, 600), (12, 700), (14, 600)].map(|(size, weight)| unsafe {
+                CreateFontW(
+                    -s(size),
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET.into(),
+                    0,
+                    0,
+                    CLEARTYPE_QUALITY.into(),
+                    0,
+                    wide("Segoe UI").as_ptr(),
+                )
+            });
         let previous = self.fonts.replace(fonts);
         for &(control, item) in self.controls.borrow().iter() {
             let (x, y, width, height) = item.bounds;
@@ -188,6 +166,9 @@ impl Drop for State {
             if !self.background.is_null() {
                 DeleteObject(self.background);
             }
+            if !self.card.is_null() {
+                DeleteObject(self.card);
+            }
             if self.icon_owned {
                 DestroyIcon(self.icon);
             }
@@ -204,6 +185,7 @@ pub struct Panel {
     state: Box<State>,
     last_status: String,
     last_detail: String,
+    last_cpu: String,
     last_enabled: Option<bool>,
     last_prepare: Option<bool>,
 }
@@ -223,9 +205,10 @@ impl Panel {
                 },
                 icon_owned: !icon.is_null(),
                 tray: Cell::new(false),
-                background: CreateSolidBrush(0xFBF8F7),
+                background: CreateSolidBrush(BACK),
+                card: CreateSolidBrush(CARD),
                 controls: RefCell::new(Vec::new()),
-                fonts: RefCell::new([null_mut(); 3]),
+                fonts: RefCell::new([null_mut(); 5]),
             });
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -263,6 +246,7 @@ impl Panel {
                 state,
                 last_status: String::new(),
                 last_detail: String::new(),
+                last_cpu: String::new(),
                 last_enabled: None,
                 last_prepare: None,
             };
@@ -271,14 +255,21 @@ impl Panel {
                 GWLP_USERDATA,
                 (&*panel.state as *const State) as isize,
             );
+            let dark = 1i32;
+            DwmSetWindowAttribute(
+                window,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&dark as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
             for &item in ITEMS {
-                let label = item.id == 0;
+                let label = !item.is_button();
                 let style = WS_CHILD
                     | WS_VISIBLE
                     | if label {
-                        SS_NOPREFIX
+                        SS_NOPREFIX | SS_ENDELLIPSIS
                     } else {
-                        WS_TABSTOP | BS_PUSHBUTTON as u32
+                        WS_TABSTOP | BS_OWNERDRAW as u32
                     };
                 let control = CreateWindowExW(
                     0,
@@ -323,18 +314,22 @@ impl Panel {
         }
     }
 
-    pub fn sync(&mut self, status: &str, detail: &str, enabled: bool, prepare: bool) {
+    pub fn sync(&mut self, status: &str, detail: &str, cpu: &str, enabled: bool, prepare: bool) {
         if self.last_status != status {
-            self.update_text(2, status);
+            self.update_text(STATUS, status);
             status.clone_into(&mut self.last_status);
         }
         if self.last_detail != detail {
-            self.update_text(3, detail);
+            self.update_text(DETAIL, detail);
             detail.clone_into(&mut self.last_detail);
+        }
+        if self.last_cpu != cpu {
+            self.update_text(CPU_DETAIL, cpu);
+            cpu.clone_into(&mut self.last_cpu);
         }
         if self.last_enabled != Some(enabled) {
             self.update_text(
-                8,
+                TOGGLE,
                 if enabled {
                     "Ocultar overlay"
                 } else {
@@ -344,15 +339,14 @@ impl Panel {
             self.last_enabled = Some(enabled);
         }
         if self.last_prepare != Some(prepare) {
-            let control = self.state.controls.borrow()[7].0;
+            let control = unsafe { GetDlgItem(self.window, PREPARE as i32) };
             unsafe { ShowWindow(control, if prepare { SW_SHOWNA } else { SW_HIDE }) };
             self.last_prepare = Some(prepare);
         }
     }
 
-    fn update_text(&self, index: usize, value: &str) {
-        let control = self.state.controls.borrow()[index].0;
-        unsafe { SetWindowTextW(control, wide(value).as_ptr()) };
+    fn update_text(&self, id: usize, value: &str) {
+        unsafe { SetDlgItemTextW(self.window, id as i32, wide(value).as_ptr()) };
     }
 }
 
@@ -380,7 +374,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let id = w & 0xffff;
                 if id == HIDE {
                     hide_to_tray(window, state);
-                } else if matches!(id, TOGGLE | QUIT | PREPARE) {
+                } else if matches!(id, TOGGLE | QUIT | PREPARE | CPU_HELP) {
                     PostMessageW(window, ACTION, id, 0);
                 }
                 0
@@ -393,11 +387,45 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 }
                 0
             }
+            WM_PAINT => {
+                let mut paint: PAINTSTRUCT = zeroed();
+                let dc = BeginPaint(window, &mut paint);
+                let canvas = Canvas {
+                    dc,
+                    dpi: GetDpiForWindow(window).max(96) as i32,
+                };
+                canvas.round((24, 98, 536, 116), 18, CARD);
+                canvas.round((24, 225, 536, 104), 18, CARD);
+                EndPaint(window, &paint);
+                0
+            }
             WM_CTLCOLORSTATIC => {
                 let dc = w as HDC;
-                SetTextColor(dc, 0x32241F);
-                SetBkMode(dc, TRANSPARENT as i32);
-                state.background as isize
+                let item = state
+                    .controls
+                    .borrow()
+                    .iter()
+                    .find(|(control, _)| *control == l as HWND)
+                    .map(|(_, item)| *item);
+                let on_card = item.is_some_and(Item::on_card);
+                let ink = match item.map(|item| item.font) {
+                    Some(0 | 2 | 4) => WHITE,
+                    Some(3) => ACCENT,
+                    _ => MUTED,
+                };
+                SetTextColor(dc, ink);
+                SetBkColor(dc, if on_card { CARD } else { BACK });
+                if on_card {
+                    state.card as isize
+                } else {
+                    state.background as isize
+                }
+            }
+            WM_DRAWITEM => {
+                if let Some(item) = (l as *const DRAWITEMSTRUCT).as_ref() {
+                    draw_button(window, item);
+                }
+                1
             }
             WM_DPICHANGED => {
                 if let Some(rect) = (l as *const RECT).as_ref() {
@@ -421,6 +449,64 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 0
             }
             _ => DefWindowProcW(window, msg, w, l),
+        }
+    }
+}
+
+fn draw_button(window: HWND, item: &DRAWITEMSTRUCT) {
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
+    let canvas = Canvas {
+        dc: item.hDC,
+        dpi: 96,
+    };
+    let rect = item.rcItem;
+    let bounds = (
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    );
+    let on_card = item.CtlID as usize == CPU_HELP;
+    let primary = matches!(item.CtlID as usize, HIDE | PREPARE);
+    let pressed = item.itemState & ODS_SELECTED != 0;
+    let color = match (primary, pressed) {
+        (true, true) => rgb(111, 205, 183),
+        (true, false) => ACCENT,
+        (false, true) => rgb(61, 80, 95),
+        (false, false) => LINE,
+    };
+    let radius = (12 * dpi + 48) / 96;
+    unsafe {
+        let background = CreateSolidBrush(if on_card { CARD } else { BACK });
+        if !background.is_null() {
+            FillRect(item.hDC, &rect, background);
+            DeleteObject(background);
+        }
+        canvas.round(bounds, radius, color);
+        let mut text = [0u16; 96];
+        let text_len = GetWindowTextW(item.hwndItem, text.as_mut_ptr(), text.len() as i32);
+        let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
+        let previous = if font.is_null() {
+            null_mut()
+        } else {
+            SelectObject(item.hDC, font)
+        };
+        SetBkMode(item.hDC, TRANSPARENT as i32);
+        SetTextColor(item.hDC, if primary { BACK } else { WHITE });
+        let mut text_rect = rect;
+        DrawTextW(
+            item.hDC,
+            text.as_ptr(),
+            text_len,
+            &mut text_rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        if item.itemState & ODS_FOCUS != 0 {
+            InflateRect(&mut text_rect, -4, -4);
+            DrawFocusRect(item.hDC, &text_rect);
+        }
+        if !previous.is_null() {
+            SelectObject(item.hDC, previous);
         }
     }
 }
@@ -495,7 +581,7 @@ fn make_icon(instance: HINSTANCE) -> HICON {
                     _ => 15,
                 };
                 let waveform = (6..=25).contains(&x) && y.abs_diff(beat) <= 1;
-                pixels[(31 - y) * 32 + x] = if waveform { 0xfff8f2ff } else { 0xff5f469a };
+                pixels[(31 - y) * 32 + x] = if waveform { 0xfff8f2ff } else { 0xff267762 };
                 mask[(31 - y) * 4 + x / 8] &= !(1 << (7 - x % 8));
             }
         }

@@ -1,6 +1,6 @@
 use crate::frames::{FrameStats, Frames, read_capture};
 use crate::panel::{self, Panel};
-use crate::sensors::{self, HardwareFeed, HardwareSensors, SystemSensors};
+use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Error};
 use std::mem::{size_of, zeroed};
@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -21,8 +21,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const WIDTH: i32 = 320;
-const HEIGHT: i32 = 240;
+const WIDTH: i32 = 330;
+const HEIGHT: i32 = 292;
 const CORNER: i32 = 18;
 const SELECT: usize = 1;
 const TOGGLE: usize = 2;
@@ -60,6 +60,7 @@ struct Capture {
     executable: PathBuf,
     pid: u32,
     name: String,
+    started: Instant,
 }
 
 impl Capture {
@@ -99,6 +100,7 @@ impl Capture {
             executable: executable.to_owned(),
             pid,
             name: process_name(pid),
+            started: Instant::now(),
         })
     }
 }
@@ -251,7 +253,15 @@ pub fn run() -> Result<(), String> {
     let hardware_library =
         root.join("dependencias/LibreHardwareMonitor/LibreHardwareMonitorLib.dll");
     let mut dependencies_missing = !demo && (!presentmon.is_file() || !hardware_library.is_file());
-    update_panel(&mut panel, demo, dependencies_missing, None, false, enabled);
+    update_panel(
+        &mut panel,
+        demo,
+        dependencies_missing,
+        None,
+        false,
+        enabled,
+        &view.borrow(),
+    );
 
     unsafe {
         if SetTimer(window, 1, 250, None) == 0 {
@@ -272,6 +282,7 @@ pub fn run() -> Result<(), String> {
                 panel::ACTION if event.wParam == panel::QUIT => break,
                 WM_HOTKEY if event.wParam == TOGGLE => enabled = !enabled,
                 panel::ACTION if event.wParam == panel::TOGGLE => enabled = !enabled,
+                panel::ACTION if event.wParam == panel::CPU_HELP => show_cpu_help(panel.window),
                 panel::ACTION if event.wParam == panel::PREPARE => {
                     let setup = root.join("Preparar.cmd");
                     let file: Vec<u16> = setup.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -296,7 +307,9 @@ pub fn run() -> Result<(), String> {
                             Ok(new_capture) => {
                                 capture = Some(new_capture);
                                 enabled = true;
-                                if hardware.is_none() {
+                                if hardware.as_mut().is_none_or(|process: &mut SensorProcess| {
+                                    !matches!(process.child.try_wait(), Ok(None))
+                                }) {
                                     hardware = SensorProcess::start(&root);
                                 }
                             }
@@ -322,14 +335,53 @@ pub fn run() -> Result<(), String> {
             let stopped = capture
                 .as_mut()
                 .is_some_and(|capture| !matches!(capture.child.try_wait(), Ok(None)));
-            update_panel(
-                &mut panel,
-                demo,
-                dependencies_missing,
-                capture.as_ref(),
-                stopped,
-                enabled,
-            );
+            {
+                let mut view = view.borrow_mut();
+                if demo {
+                    update_demo(&mut view, start.elapsed().as_secs_f64());
+                } else if let Some(capture) = &capture {
+                    if enabled {
+                        system.refresh();
+                    }
+                    view.cpu_percent = system.cpu_percent;
+                    view.ram_gib = system.ram_gib;
+                    view.hardware = hardware
+                        .as_ref()
+                        .and_then(|process| sensors::snapshot(&process.feed))
+                        .unwrap_or_default();
+                    view.frames = if stopped {
+                        None
+                    } else {
+                        capture
+                            .frames
+                            .lock()
+                            .ok()
+                            .and_then(|frames| frames.snapshot(Instant::now()))
+                    };
+                    view.status = if stopped {
+                        "Captura parada · tente como administrador".into()
+                    } else if view.frames.is_none()
+                        && capture.started.elapsed() >= Duration::from_secs(5)
+                    {
+                        "Sem frames · selecione o jogo com F8".into()
+                    } else if view.frames.is_none() {
+                        "Aguardando frames do jogo…".into()
+                    } else if view.hardware.cpu_watts.is_none() {
+                        cpu_status(&view, true).into()
+                    } else {
+                        view.hardware.gpu_name.clone()
+                    };
+                }
+                update_panel(
+                    &mut panel,
+                    demo,
+                    dependencies_missing,
+                    capture.as_ref(),
+                    stopped,
+                    enabled,
+                    &view,
+                );
+            }
             let target =
                 foreground().filter(|(_, pid)| capture.as_ref().is_some_and(|c| c.pid == *pid));
             let position = if demo {
@@ -377,37 +429,6 @@ pub fn run() -> Result<(), String> {
                 }
             }
 
-            let mut view = view.borrow_mut();
-            if demo {
-                update_demo(&mut view, start.elapsed().as_secs_f64());
-            } else if let Some(capture) = &mut capture {
-                system.refresh();
-                view.cpu_percent = system.cpu_percent;
-                view.ram_gib = system.ram_gib;
-                view.hardware = hardware
-                    .as_ref()
-                    .and_then(|process| sensors::snapshot(&process.feed))
-                    .unwrap_or_default();
-                view.frames = if stopped {
-                    None
-                } else {
-                    capture
-                        .frames
-                        .lock()
-                        .ok()
-                        .and_then(|frames| frames.snapshot(Instant::now()))
-                };
-                view.status = if stopped {
-                    "Captura parada · tente como administrador".into()
-                } else if view.frames.is_none() {
-                    "Aguardando frames do jogo…".into()
-                } else if view.hardware.gpu_name.is_empty() {
-                    "Sensores de GPU indisponíveis".into()
-                } else {
-                    view.hardware.gpu_name.clone()
-                };
-            }
-            drop(view);
             InvalidateRect(window, null(), 0);
         }
     }
@@ -421,6 +442,7 @@ fn update_panel(
     capture: Option<&Capture>,
     stopped: bool,
     enabled: bool,
+    view: &View,
 ) {
     let status = if demo {
         "Demonstração com dados simulados"
@@ -440,11 +462,55 @@ fn update_panel(
     } else if !demo && capture.is_none() {
         "Abra o jogo em janela ou tela cheia sem bordas."
     } else if enabled {
-        "Overlay habilitado · recolha o painel para a bandeja."
+        &view.status
     } else {
         "Overlay oculto."
     };
-    panel.sync(status, detail, enabled, dependencies_missing);
+    panel.sync(
+        status,
+        detail,
+        cpu_status(view, capture.is_some()),
+        enabled,
+        dependencies_missing,
+    );
+}
+
+fn cpu_status(view: &View, capturing: bool) -> &'static str {
+    if view.demo {
+        "Potência da CPU · simulada"
+    } else {
+        match view.hardware.cpu_power_state {
+            CpuPowerState::Ready => "Potência da CPU · sensor ativo",
+            CpuPowerState::DriverMissing => "Potência da CPU · requer PawnIO",
+            CpuPowerState::NeedsAdministrator => "Potência da CPU · tente como administrador",
+            CpuPowerState::Unavailable => "Potência da CPU · sensor indisponível",
+            CpuPowerState::Unknown if !capturing => "Potência da CPU · aguardando captura",
+            CpuPowerState::Unknown => "Potência da CPU · aguardando sensor",
+        }
+    }
+}
+
+fn show_cpu_help(window: HWND) {
+    unsafe {
+        let selected = MessageBoxW(
+            window,
+            wide("Instale o PawnIO pelo site oficial e reinicie o Pulso. Se a potência continuar indisponível, abra Pulso.exe como administrador. A leitura depende do seu processador.
+
+Abrir o site oficial do PawnIO?").as_ptr(),
+            wide("Potência da CPU").as_ptr(),
+            MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
+        );
+        if selected == IDYES {
+            ShellExecuteW(
+                window,
+                null(),
+                wide("https://pawnio.eu/").as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
 }
 
 struct WindowGuard(HWND);
@@ -560,19 +626,20 @@ fn scale(value: i32, dpi: i32) -> i32 {
     (value * dpi + 48) / 96
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
 
-const BACK: COLORREF = rgb(20, 19, 29);
-const WHITE: COLORREF = rgb(249, 246, 255);
-const MUTED: COLORREF = rgb(181, 176, 200);
-const ACCENT: COLORREF = rgb(201, 181, 255);
-const LINE: COLORREF = rgb(62, 54, 82);
+pub(crate) const BACK: COLORREF = rgb(18, 22, 29);
+pub(crate) const CARD: COLORREF = rgb(27, 34, 44);
+pub(crate) const WHITE: COLORREF = rgb(239, 246, 250);
+pub(crate) const MUTED: COLORREF = rgb(168, 184, 199);
+pub(crate) const ACCENT: COLORREF = rgb(138, 234, 211);
+pub(crate) const LINE: COLORREF = rgb(52, 66, 81);
 
-struct Canvas {
-    dc: HDC,
-    dpi: i32,
+pub(crate) struct Canvas {
+    pub(crate) dc: HDC,
+    pub(crate) dpi: i32,
 }
 
 impl Canvas {
@@ -588,6 +655,30 @@ impl Canvas {
             let brush = CreateSolidBrush(color);
             if !brush.is_null() {
                 FillRect(self.dc, &rect, brush);
+                DeleteObject(brush);
+            }
+        }
+    }
+
+    pub(crate) fn round(&self, bounds: (i32, i32, i32, i32), radius: i32, color: COLORREF) {
+        let (x, y, width, height) = bounds;
+        let s = |v| scale(v, self.dpi);
+        unsafe {
+            let brush = CreateSolidBrush(color);
+            if !brush.is_null() {
+                let previous_brush = SelectObject(self.dc, brush);
+                let previous_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
+                RoundRect(
+                    self.dc,
+                    s(x),
+                    s(y),
+                    s(x + width),
+                    s(y + height),
+                    s(radius),
+                    s(radius),
+                );
+                SelectObject(self.dc, previous_pen);
+                SelectObject(self.dc, previous_brush);
                 DeleteObject(brush);
             }
         }
@@ -644,7 +735,8 @@ impl Canvas {
     }
 
     fn chart(&self, history: &[f64]) {
-        self.fill(16, 116, 288, 1, LINE);
+        self.fill(24, 146, 282, 1, LINE);
+        self.fill(24, 134, 282, 1, LINE);
         if history.len() < 2 {
             return;
         }
@@ -653,8 +745,8 @@ impl Canvas {
             .iter()
             .enumerate()
             .map(|(index, value)| {
-                let x = 16 + index as i32 * 287 / (history.len() as i32 - 1);
-                let y = 115 - (value / peak * 22.0).round() as i32;
+                let x = 24 + index as i32 * 281 / (history.len() as i32 - 1);
+                let y = 145 - (value / peak * 25.0).round() as i32;
                 POINT {
                     x: scale(x, self.dpi),
                     y: scale(y, self.dpi),
@@ -685,72 +777,67 @@ fn draw(dc: HDC, view: &View) {
     let h = &view.hardware;
     let frames = view.frames.as_ref();
     canvas.fill(0, 0, WIDTH, HEIGHT, BACK);
-    canvas.fill(16, 17, 3, 12, ACCENT);
-    canvas.text((25, 14, 125), 13, 700, WHITE, "PULSO");
-    canvas.text(
-        (172, 15, 131),
-        12,
-        400,
-        MUTED,
-        &frames
-            .map(|f| format!("{} frames capturados", f.count))
-            .unwrap_or_else(|| "0 frames capturados".into()),
-    );
+    canvas.round((14, 17, 8, 8), 8, ACCENT);
+    canvas.text((29, 12, 100), 14, 700, WHITE, "Pulso");
+    let count = frames
+        .map(|f| format!("{} frames", f.count))
+        .unwrap_or_else(|| "Aguardando captura".into());
+    canvas.text((187, 14, 129), 12, 400, MUTED, &count);
 
+    canvas.round((14, 40, 146, 72), 14, CARD);
+    canvas.round((170, 40, 146, 72), 14, CARD);
+    canvas.text((26, 48, 123), 11, 600, MUTED, "FPS");
+    canvas.text((182, 48, 122), 11, 600, MUTED, "TEMPO DO FRAME");
     canvas.text(
-        (16, 39, 142),
-        33,
+        (25, 62, 137),
+        30,
         600,
         ACCENT,
         &metric(frames.and_then(|f| f.fps), 0, ""),
     );
     canvas.text(
-        (172, 45, 133),
-        23,
+        (181, 65, 125),
+        24,
         600,
         WHITE,
         &metric(frames.and_then(|f| f.frame_ms), 2, " ms"),
     );
-    canvas.text((18, 78, 136), 11, 600, MUTED, "FPS APRESENTADO");
-    canvas.text((173, 78, 132), 11, 600, MUTED, "TEMPO DO FRAME");
-    canvas.chart(frames.map_or(&[], |frames| &frames.history));
 
-    for (y, label, value, paired) in [
+    canvas.chart(frames.map_or(&[], |frames| &frames.history));
+    for (x, y, label, value) in [
         (
-            128,
+            14,
+            156,
             "CPU",
-            metric(view.cpu_percent, 0, "%"),
-            metric(h.cpu_watts, 1, " W"),
+            format!(
+                "{}  ·  {}",
+                metric(view.cpu_percent, 0, "%"),
+                metric(h.cpu_watts, 1, " W")
+            ),
         ),
         (
-            153,
+            170,
+            156,
             "GPU",
-            metric(h.gpu_percent, 0, "%"),
-            metric(h.gpu_watts, 1, " W"),
+            format!(
+                "{}  ·  {}",
+                metric(h.gpu_percent, 0, "%"),
+                metric(h.gpu_watts, 1, " W")
+            ),
         ),
-        (
-            178,
-            "RAM / VRAM",
-            metric(view.ram_gib, 1, " GiB"),
-            metric(h.vram_gib, 1, " GiB"),
-        ),
+        (14, 211, "RAM", metric(view.ram_gib, 1, " GiB")),
+        (170, 211, "VRAM", metric(h.vram_gib, 1, " GiB")),
     ] {
-        canvas.text((16, y + 1, 93), 12, 600, MUTED, label);
-        canvas.text((114, y, 78), 14, 600, WHITE, &value);
-        canvas.text((211, y, 92), 14, 500, WHITE, &paired);
+        canvas.round((x, y, 146, 48), 12, CARD);
+        canvas.text((x + 10, y + 4, 130), 11, 600, MUTED, label);
+        canvas.text((x + 10, y + 20, 130), 15, 600, WHITE, &value);
     }
-    canvas.fill(16, 205, 288, 1, LINE);
-    canvas.text(
-        (16, 214, 287),
-        11,
-        400,
-        MUTED,
-        if view.demo {
-            "Demonstração · dados simulados"
-        } else {
-            &view.status
-        },
-    );
+    let status = if view.demo {
+        "Demonstração · dados simulados"
+    } else {
+        &view.status
+    };
+    canvas.text((14, 269, 302), 11, 400, MUTED, status);
 }
 
 fn update_demo(view: &mut View, seconds: f64) {

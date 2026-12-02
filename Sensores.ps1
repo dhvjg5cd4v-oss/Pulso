@@ -7,14 +7,18 @@ $culture = [Globalization.CultureInfo]::InvariantCulture
 $computer = [LibreHardwareMonitor.Hardware.Computer]::new()
 $computer.IsCpuEnabled = $true
 $computer.IsGpuEnabled = $true
+$pawnInstalled = [LibreHardwareMonitor.PawnIo.PawnIo]::IsInstalled
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [Security.Principal.WindowsPrincipal]::new($identity)
+$elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-function Read-Sensor($hardware, $type, $names) {
+function Read-Sensor($hardware, $type, $names, [switch]$Positive) {
     foreach ($name in $names) {
         foreach ($sensor in $hardware.Sensors) {
             if ($sensor.SensorType.ToString() -eq $type -and
                 $sensor.Name -like $name -and $null -ne $sensor.Value) {
                 $value = [double]$sensor.Value
-                if (-not [double]::IsNaN($value) -and -not [double]::IsInfinity($value) -and $value -ge 0) {
+                if (-not [double]::IsNaN($value) -and -not [double]::IsInfinity($value) -and $value -ge 0 -and (-not $Positive -or $value -gt 0)) {
                     return $value
                 }
             }
@@ -37,7 +41,7 @@ try {
             try { $device.Update() } catch { continue }
             $kind = $device.HardwareType.ToString()
             if ($kind -eq 'Cpu') {
-                $watts = Read-Sensor $device 'Power' @('CPU Package', 'Package', 'CPU Package Power')
+                $watts = Read-Sensor $device 'Power' @('CPU Package', 'Package', 'CPU Package Power', 'CPU PPT') -Positive
                 if ($null -ne $watts) { $cpuPower += $watts }
             } elseif ($kind -like 'Gpu*') {
                 $load = Read-Sensor $device 'Load' @('GPU Core', 'D3D 3D', 'D3D 3D *')
@@ -50,8 +54,12 @@ try {
             }
         }
         $name = if ($null -eq $bestGpu) { '' } else { $bestGpu.Name -replace '[\r\n|]', ' ' }
+        $cpuState = if ($null -ne $cpuPower) { 'ready' }
+            elseif (-not $pawnInstalled) { 'driver' }
+            elseif (-not $elevated) { 'admin' }
+            else { 'unsupported' }
         $message = @('PULSO', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
-            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name)
+            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name, $cpuState)
         [Console]::WriteLine(($message -join '|'))
         Start-Sleep -Milliseconds 1000
     }

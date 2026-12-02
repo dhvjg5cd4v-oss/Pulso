@@ -18,11 +18,15 @@ pub fn read_capture(
     let mut columns = None;
     while reader.read_byte_record(&mut record)? {
         if let (Some(chain), Some(time), Some(interval)) = (
-            record.iter().position(|field| field == b"SwapChainAddress"),
-            record.iter().position(|field| field == b"TimeInSeconds"),
             record
                 .iter()
-                .position(|field| field == b"MsBetweenPresents"),
+                .position(|field| field.eq_ignore_ascii_case(b"SwapChainAddress")),
+            record
+                .iter()
+                .position(|field| field.eq_ignore_ascii_case(b"TimeInSeconds")),
+            record
+                .iter()
+                .position(|field| field.eq_ignore_ascii_case(b"MsBetweenPresents")),
         ) {
             columns = Some((chain, time, interval));
             continue;
@@ -133,7 +137,7 @@ mod tests {
 
     #[test]
     fn reads_presentmon_csv_and_selects_active_main_chain() {
-        let data = b"PresentMon startup message\r\nApplication,SwapChainAddress,MsBetweenPresents,TimeInSeconds\r\n\"game,name.exe\",a,0,1.0\r\ngame.exe,b,33.3,1.02\r\ngame.exe,a,8,1.008\r\ngame.exe,a,12,1.020\r\ngame.exe,a,NaN,1.030\r\n";
+        let data = b"PresentMon startup message\r\nApplication,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents\r\n\"game,name.exe\",42,a,DXGI,0,0,0,1.0,0.02,0\r\ngame.exe,42,b,DXGI,0,0,0,1.02,0.02,33.3\r\ngame.exe,42,a,DXGI,0,0,0,1.008,0.02,8\r\ngame.exe,42,a,DXGI,0,0,0,1.020,0.02,12\r\ngame.exe,42,a,DXGI,0,0,0,1.030,0.02,NaN\r\n";
         let now = Instant::now();
         let mut frames = Frames::default();
         read_capture(&data[..], |chain, at, ms| frames.push(chain, at, ms, now)).unwrap();
