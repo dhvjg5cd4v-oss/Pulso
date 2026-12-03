@@ -1,4 +1,4 @@
-# Pulso 0.7
+# Pulso 0.8
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -16,6 +16,8 @@ Minimizar a janela, clicar em **Recolher** ou fechar pelo **X** mantém o Pulso 
 Se o painel indicar que a captura parou, selecione novamente o jogo com **Ctrl + Shift + F8**. Se a captura não iniciar, encerre o Pulso e abra `Pulso.exe` com **Executar como administrador**. Use janela ou tela cheia sem bordas para exibir o overlay.
 
 ## Aparência e atualizações
+
+Os menus de Aparência, GPU e da área de notificação têm tema escuro. As opções ativas ficam marcadas, e os temas e as cores têm amostras no menu.
 
 - Em **Aparência**, escolha entre cinco temas de fundo do overlay, oito cores de destaque e cinco fontes. Você também pode ajustar o tamanho e a opacidade.
 - Em **Aparência → Posição neste jogo**, escolha um dos quatro cantos. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.

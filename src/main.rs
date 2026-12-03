@@ -7,6 +7,8 @@ mod frames;
 #[cfg(windows)]
 mod hotkeys;
 #[cfg(windows)]
+mod menu;
+#[cfg(windows)]
 mod overlay;
 #[cfg(windows)]
 mod panel;

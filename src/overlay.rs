@@ -1,5 +1,5 @@
 use crate::appearance::Appearance;
-use crate::frames::{FrameStats, Frames, GraphicsApi, read_capture};
+use crate::frames::{FrameStats, Frames, GraphicsApi, HISTORY, read_capture};
 use crate::hotkeys::{Chord, EXIT, Hotkeys, SELECT, TOGGLE};
 use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
@@ -9,6 +9,7 @@ use crate::{
     startup,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Error};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
@@ -188,6 +189,7 @@ impl Drop for SensorProcess {
 
 #[derive(Default)]
 struct View {
+    surface: RefCell<Surface>,
     appearance: Appearance,
     dpi: i32,
     frames: Option<FrameStats>,
@@ -786,23 +788,8 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
                 let dc = BeginPaint(window, &mut paint);
                 let view = GetWindowLongPtrW(window, GWLP_USERDATA) as *const RefCell<View>;
                 if let Some(view) = view.as_ref().and_then(|view| view.try_borrow().ok()) {
-                    let width = scale(WIDTH, view.dpi);
-                    let height = scale(HEIGHT, view.dpi);
-                    let buffer = CreateCompatibleDC(dc);
-                    let bitmap = CreateCompatibleBitmap(dc, width, height);
-                    if !buffer.is_null() && !bitmap.is_null() {
-                        let previous = SelectObject(buffer, bitmap);
-                        draw(buffer, &view);
-                        BitBlt(dc, 0, 0, width, height, buffer, 0, 0, SRCCOPY);
-                        SelectObject(buffer, previous);
-                    } else {
-                        draw(dc, &view);
-                    }
-                    if !bitmap.is_null() {
-                        DeleteObject(bitmap);
-                    }
-                    if !buffer.is_null() {
-                        DeleteDC(buffer);
+                    if let Ok(mut surface) = view.surface.try_borrow_mut() {
+                        surface.paint(dc, &view);
                     }
                 }
                 EndPaint(window, &paint);
@@ -827,13 +814,142 @@ pub(crate) const WHITE: COLORREF = rgb(239, 246, 250);
 pub(crate) const MUTED: COLORREF = rgb(168, 184, 199);
 pub(crate) const LINE: COLORREF = rgb(52, 66, 81);
 
-pub(crate) struct Canvas {
-    pub(crate) dc: HDC,
-    pub(crate) dpi: i32,
-    pub(crate) font: &'static str,
+#[derive(Default)]
+struct Surface {
+    buffer: Option<BackBuffer>,
+    fonts: FontCache,
 }
 
-impl Canvas {
+impl Surface {
+    fn paint(&mut self, dc: HDC, view: &View) {
+        let width = scale(WIDTH, view.dpi);
+        let height = scale(HEIGHT, view.dpi);
+        let family = view.appearance.family();
+        if self.fonts.family != family || self.fonts.dpi != view.dpi {
+            self.fonts = FontCache {
+                family,
+                dpi: view.dpi,
+                fonts: RefCell::default(),
+            };
+        }
+        if self
+            .buffer
+            .as_ref()
+            .is_none_or(|buffer| buffer.width != width || buffer.height != height)
+        {
+            self.buffer = BackBuffer::new(dc, width, height);
+        }
+        if let Some(buffer) = &self.buffer {
+            draw(buffer.dc, view, &self.fonts);
+            unsafe { BitBlt(dc, 0, 0, width, height, buffer.dc, 0, 0, SRCCOPY) };
+        } else {
+            draw(dc, view, &self.fonts);
+        }
+    }
+}
+
+struct BackBuffer {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    width: i32,
+    height: i32,
+}
+
+impl BackBuffer {
+    fn new(target: HDC, width: i32, height: i32) -> Option<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(target);
+            if dc.is_null() {
+                return None;
+            }
+            let bitmap = CreateCompatibleBitmap(target, width, height);
+            if bitmap.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let previous = SelectObject(dc, bitmap);
+            if previous.is_null() || previous as isize == -1 {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
+                dc,
+                bitmap,
+                previous,
+                width,
+                height,
+            })
+        }
+    }
+}
+
+impl Drop for BackBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FontCache {
+    family: &'static str,
+    dpi: i32,
+    fonts: RefCell<HashMap<(i32, i32), HFONT>>,
+}
+
+impl FontCache {
+    fn font(&self, height: i32, weight: i32) -> HFONT {
+        *self
+            .fonts
+            .borrow_mut()
+            .entry((height, weight))
+            .or_insert_with(|| create_font(self.family, height, weight))
+    }
+}
+
+impl Drop for FontCache {
+    fn drop(&mut self) {
+        unsafe {
+            for font in self.fonts.get_mut().values().filter(|font| !font.is_null()) {
+                DeleteObject(*font);
+            }
+        }
+    }
+}
+
+fn create_font(family: &str, height: i32, weight: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -height,
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            0,
+            0,
+            ANTIALIASED_QUALITY.into(),
+            0,
+            wide(family).as_ptr(),
+        )
+    }
+}
+
+pub(crate) struct Canvas<'a> {
+    pub(crate) dc: HDC,
+    pub(crate) dpi: i32,
+    pub(crate) fonts: Option<&'a FontCache>,
+}
+
+impl Canvas<'_> {
     fn fill(&self, x: i32, y: i32, width: i32, height: i32, color: COLORREF) {
         let s = |v| scale(v, self.dpi);
         let rect = RECT {
@@ -843,11 +959,8 @@ impl Canvas {
             bottom: s(y + height),
         };
         unsafe {
-            let brush = CreateSolidBrush(color);
-            if !brush.is_null() {
-                FillRect(self.dc, &rect, brush);
-                DeleteObject(brush);
-            }
+            SetDCBrushColor(self.dc, color);
+            FillRect(self.dc, &rect, GetStockObject(DC_BRUSH));
         }
     }
 
@@ -855,47 +968,30 @@ impl Canvas {
         let (x, y, width, height) = bounds;
         let s = |v| scale(v, self.dpi);
         unsafe {
-            let brush = CreateSolidBrush(color);
-            if !brush.is_null() {
-                let previous_brush = SelectObject(self.dc, brush);
-                let previous_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
-                RoundRect(
-                    self.dc,
-                    s(x),
-                    s(y),
-                    s(x + width),
-                    s(y + height),
-                    s(radius),
-                    s(radius),
-                );
-                SelectObject(self.dc, previous_pen);
-                SelectObject(self.dc, previous_brush);
-                DeleteObject(brush);
-            }
+            let previous_brush = SelectObject(self.dc, GetStockObject(DC_BRUSH));
+            let previous_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
+            SetDCBrushColor(self.dc, color);
+            RoundRect(
+                self.dc,
+                s(x),
+                s(y),
+                s(x + width),
+                s(y + height),
+                s(radius),
+                s(radius),
+            );
+            SelectObject(self.dc, previous_pen);
+            SelectObject(self.dc, previous_brush);
         }
     }
 
     fn text(&self, bounds: (i32, i32, i32), size: i32, weight: i32, color: COLORREF, value: &str) {
         let (x, y, width) = bounds;
         let s = |v| scale(v, self.dpi);
-        let font = unsafe {
-            CreateFontW(
-                -s(size),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET.into(),
-                0,
-                0,
-                ANTIALIASED_QUALITY.into(),
-                0,
-                wide(self.font).as_ptr(),
-            )
-        };
+        let font = self.fonts.map_or_else(
+            || create_font("Segoe UI", s(size), weight),
+            |fonts| fonts.font(s(size), weight),
+        );
         let mut rect = RECT {
             left: s(x),
             top: s(y),
@@ -920,7 +1016,9 @@ impl Canvas {
             );
             if !font.is_null() {
                 SelectObject(self.dc, previous);
-                DeleteObject(font);
+                if self.fonts.is_none() {
+                    DeleteObject(font);
+                }
             }
         }
     }
@@ -932,23 +1030,21 @@ impl Canvas {
             return;
         }
         let peak = history.iter().copied().fold(25.0, f64::max);
-        let points: Vec<_> = history
-            .iter()
-            .enumerate()
-            .map(|(index, value)| {
-                let x = 24 + index as i32 * 281 / (history.len() as i32 - 1);
-                let y = 145 - (value / peak * 25.0).round() as i32;
-                POINT {
-                    x: scale(x, self.dpi),
-                    y: scale(y, self.dpi),
-                }
-            })
-            .collect();
+        let mut points = [POINT { x: 0, y: 0 }; HISTORY];
+        let count = history.len().min(HISTORY);
+        for (index, (point, value)) in points.iter_mut().zip(history).enumerate() {
+            let x = 24 + index as i32 * 281 / (count as i32 - 1);
+            let y = 145 - (value / peak * 25.0).round() as i32;
+            *point = POINT {
+                x: scale(x, self.dpi),
+                y: scale(y, self.dpi),
+            };
+        }
         unsafe {
             let pen = CreatePen(PS_SOLID, scale(1, self.dpi), accent);
             if !pen.is_null() {
                 let previous = SelectObject(self.dc, pen);
-                Polyline(self.dc, points.as_ptr(), points.len() as i32);
+                Polyline(self.dc, points.as_ptr(), count as i32);
                 SelectObject(self.dc, previous);
                 DeleteObject(pen);
             }
@@ -967,11 +1063,11 @@ fn memory_usage(used: Option<f64>, total: Option<f64>) -> String {
     format!("{}/{} GiB", metric(used, 1, ""), metric(total, 1, ""))
 }
 
-fn draw(dc: HDC, view: &View) {
+fn draw(dc: HDC, view: &View, fonts: &FontCache) {
     let canvas = Canvas {
         dc,
         dpi: view.dpi,
-        font: view.appearance.family(),
+        fonts: Some(fonts),
     };
     let accent = view.appearance.accent();
     let theme = view.appearance.palette();

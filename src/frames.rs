@@ -3,7 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-const HISTORY: usize = 90;
+pub const HISTORY: usize = 90;
 const LOW_WINDOW_SECONDS: f64 = 30.0;
 const LOW_SAMPLE_LIMIT: usize = 16_384;
 const FRESHNESS: Duration = Duration::from_millis(1800);
@@ -19,23 +19,31 @@ pub fn read_capture(
     let mut record = ByteRecord::new();
     let mut columns = None;
     while reader.read_byte_record(&mut record)? {
-        if let (Some(chain), Some(time), Some(interval)) = (
-            record
-                .iter()
-                .position(|field| field.eq_ignore_ascii_case(b"SwapChainAddress")),
-            record
-                .iter()
-                .position(|field| field.eq_ignore_ascii_case(b"TimeInSeconds")),
-            record
-                .iter()
-                .position(|field| field.eq_ignore_ascii_case(b"MsBetweenPresents")),
-        ) {
-            let runtime = record.iter().position(|field| {
-                field.eq_ignore_ascii_case(b"Runtime")
-                    || field.eq_ignore_ascii_case(b"PresentRuntime")
-            });
-            columns = Some((chain, time, interval, runtime));
-            continue;
+        // PresentMon emits "Application" in the first header column. Data rows
+        // can use the known column offsets without scanning every field.
+        if columns.is_none()
+            || record
+                .get(0)
+                .is_some_and(|field| field.eq_ignore_ascii_case(b"Application"))
+        {
+            if let (Some(chain), Some(time), Some(interval)) = (
+                record
+                    .iter()
+                    .position(|field| field.eq_ignore_ascii_case(b"SwapChainAddress")),
+                record
+                    .iter()
+                    .position(|field| field.eq_ignore_ascii_case(b"TimeInSeconds")),
+                record
+                    .iter()
+                    .position(|field| field.eq_ignore_ascii_case(b"MsBetweenPresents")),
+            ) {
+                let runtime = record.iter().position(|field| {
+                    field.eq_ignore_ascii_case(b"Runtime")
+                        || field.eq_ignore_ascii_case(b"PresentRuntime")
+                });
+                columns = Some((chain, time, interval, runtime));
+                continue;
+            }
         }
         let Some((chain, time, interval, runtime)) = columns else {
             continue;
@@ -97,6 +105,7 @@ struct Chain {
     api: Option<GraphicsApi>,
     low_samples: VecDeque<(f64, f64)>,
     low_cache: Option<(Instant, Option<f64>)>,
+    low_scratch: Vec<f64>,
 }
 
 pub struct FrameStats {
@@ -116,46 +125,23 @@ impl Frames {
         api: Option<GraphicsApi>,
         now: Instant,
     ) {
-        if !self.chains.contains_key(address) {
-            self.chains
-                .retain(|_, chain| now.saturating_duration_since(chain.seen) <= FRESHNESS);
-            self.chains.insert(
-                address.to_vec(),
-                Chain {
-                    seen: now,
-                    count: 0,
-                    intervals: VecDeque::with_capacity(HISTORY),
-                    api,
-                    low_samples: VecDeque::new(),
-                    low_cache: None,
-                },
-            );
+        if let Some(chain) = self.chains.get_mut(address) {
+            chain.push(time, interval, api, now);
+            return;
         }
-        let chain = self.chains.get_mut(address).unwrap();
-        chain.seen = now;
-        chain.count += 1;
-        chain.api = api;
-        if interval > 0.0 {
-            if interval >= FRESHNESS.as_secs_f64() * 1000.0 {
-                chain.intervals.clear();
-                chain.low_samples.clear();
-                chain.low_cache = None;
-                return;
-            }
-            if chain.intervals.len() == HISTORY {
-                chain.intervals.pop_front();
-            }
-            chain.intervals.push_back((time, interval));
-            while chain
-                .low_samples
-                .front()
-                .is_some_and(|(first, _)| time - first > LOW_WINDOW_SECONDS)
-                || chain.low_samples.len() >= LOW_SAMPLE_LIMIT
-            {
-                chain.low_samples.pop_front();
-            }
-            chain.low_samples.push_back((time, interval));
-        }
+        self.chains
+            .retain(|_, chain| now.saturating_duration_since(chain.seen) <= FRESHNESS);
+        let mut chain = Chain {
+            seen: now,
+            count: 0,
+            intervals: VecDeque::with_capacity(HISTORY),
+            api,
+            low_samples: VecDeque::new(),
+            low_cache: None,
+            low_scratch: Vec::new(),
+        };
+        chain.push(time, interval, api, now);
+        self.chains.insert(address.to_vec(), chain);
     }
 
     pub fn snapshot(&mut self, now: Instant, show_low: bool) -> Option<FrameStats> {
@@ -193,6 +179,33 @@ impl Frames {
 }
 
 impl Chain {
+    fn push(&mut self, time: f64, interval: f64, api: Option<GraphicsApi>, now: Instant) {
+        self.seen = now;
+        self.count += 1;
+        self.api = api;
+        if interval > 0.0 {
+            if interval >= FRESHNESS.as_secs_f64() * 1000.0 {
+                self.intervals.clear();
+                self.low_samples.clear();
+                self.low_cache = None;
+                return;
+            }
+            if self.intervals.len() == HISTORY {
+                self.intervals.pop_front();
+            }
+            self.intervals.push_back((time, interval));
+            while self
+                .low_samples
+                .front()
+                .is_some_and(|(first, _)| time - first > LOW_WINDOW_SECONDS)
+                || self.low_samples.len() >= LOW_SAMPLE_LIMIT
+            {
+                self.low_samples.pop_front();
+            }
+            self.low_samples.push_back((time, interval));
+        }
+    }
+
     fn low_fps(&mut self, now: Instant) -> Option<f64> {
         if let Some((cached_at, value)) = self.low_cache {
             if now.saturating_duration_since(cached_at) < Duration::from_secs(1) {
@@ -202,7 +215,9 @@ impl Chain {
         let enough = self.low_samples.len() >= 120
             && self.low_samples.back()?.0 - self.low_samples.front()?.0 >= 5.0;
         let value = enough.then(|| {
-            let mut samples: Vec<f64> = self.low_samples.iter().map(|&(_, ms)| ms).collect();
+            let samples = &mut self.low_scratch;
+            samples.clear();
+            samples.extend(self.low_samples.iter().map(|&(_, ms)| ms));
             let count = samples.len().div_ceil(100);
             let start = samples.len() - count;
             samples.select_nth_unstable_by(start, f64::total_cmp);
@@ -246,6 +261,20 @@ mod tests {
         let mut parsed = None;
         read_capture(&data[..], |_, _, ms, api| parsed = Some((ms, api))).unwrap();
         assert_eq!(parsed, Some((15.0, None)));
+    }
+
+    #[test]
+    fn recognizes_a_repeated_presentmon_header_with_new_column_offsets() {
+        let data = b"Application,SwapChainAddress,TimeInSeconds,msBetweenPresents,Runtime\ngame.exe,a,1.0,12,DXGI\nApplication,Runtime,SwapChainAddress,msBetweenPresents,TimeInSeconds\ngame.exe,D3D9,a,14,1.014\n";
+        let mut intervals = Vec::new();
+        read_capture(&data[..], |_, _, ms, api| intervals.push((ms, api))).unwrap();
+        assert_eq!(
+            intervals,
+            [
+                (12.0, Some(GraphicsApi::Dxgi)),
+                (14.0, Some(GraphicsApi::D3d9))
+            ]
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::appearance::{Appearance, COLORS, FONTS, OPACITIES, SCALES, THEMES};
 use crate::hotkeys::ACTIONS;
+use crate::menu::Popup;
 use crate::overlay::{BACK, CARD, Canvas, LINE, MUTED, WHITE, message, rgb, wide};
 use crate::{preferences::CORNERS, startup};
 use std::cell::{Cell, RefCell};
@@ -11,7 +12,9 @@ use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWin
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
-use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
+use windows_sys::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_FOCUS, ODS_SELECTED, ODT_MENU,
+};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::Shell::*;
@@ -120,6 +123,7 @@ struct State {
     per_game: Cell<bool>,
     gpu_choices: RefCell<Vec<(String, String)>>,
     gpu_id: RefCell<String>,
+    popup: RefCell<Option<Popup>>,
     background: HBRUSH,
     card: HBRUSH,
     controls: RefCell<Vec<(HWND, Item)>>,
@@ -246,6 +250,7 @@ impl Panel {
                 per_game: Cell::new(false),
                 gpu_choices: RefCell::new(Vec::new()),
                 gpu_id: RefCell::new(String::new()),
+                popup: RefCell::new(None),
                 background: CreateSolidBrush(BACK),
                 card: CreateSolidBrush(CARD),
                 controls: RefCell::new(Vec::new()),
@@ -528,7 +533,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
             TRAY_EVENT => {
                 match l as u32 {
                     WM_LBUTTONUP => restore(window),
-                    WM_RBUTTONUP => tray_menu(window),
+                    WM_RBUTTONUP => tray_menu(window, state),
                     _ => {}
                 }
                 0
@@ -539,7 +544,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let canvas = Canvas {
                     dc,
                     dpi: GetDpiForWindow(window).max(96) as i32,
-                    font: state.appearance.get().family(),
+                    fonts: None,
                 };
                 canvas.round((24, 98, 536, 116), 18, CARD);
                 canvas.round((24, 225, 536, 120), 18, CARD);
@@ -568,8 +573,31 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     state.background as isize
                 }
             }
+            WM_MEASUREITEM => {
+                if let Some(item) = (l as *mut MEASUREITEMSTRUCT).as_mut() {
+                    if item.CtlType == ODT_MENU
+                        && state
+                            .popup
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|menu| menu.measure(item))
+                    {
+                        return 1;
+                    }
+                }
+                DefWindowProcW(window, msg, w, l)
+            }
             WM_DRAWITEM => {
                 if let Some(item) = (l as *const DRAWITEMSTRUCT).as_ref() {
+                    if item.CtlType == ODT_MENU {
+                        return isize::from(
+                            state
+                                .popup
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|menu| menu.draw(item)),
+                        );
+                    }
                     draw_button(window, item, state.appearance.get());
                 }
                 1
@@ -611,7 +639,7 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, appearance: Appearance) {
     let canvas = Canvas {
         dc: item.hDC,
         dpi: 96,
-        font: appearance.family(),
+        fonts: None,
     };
     let rect = item.rcItem;
     let bounds = (
@@ -690,161 +718,115 @@ pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
     false
 }
 
-fn checked(selected: bool) -> u32 {
-    if selected { MF_CHECKED } else { MF_UNCHECKED }
-}
-
-fn options(
-    menu: HMENU,
-    title: &str,
-    base: usize,
-    labels: impl IntoIterator<Item = &'static str>,
-    selected: usize,
-) {
-    unsafe {
-        let submenu = CreatePopupMenu();
-        if submenu.is_null() {
-            return;
-        }
-        for (index, label) in labels.into_iter().enumerate() {
-            AppendMenuW(
-                submenu,
-                MF_STRING | checked(selected == index),
-                base + index,
-                wide(label).as_ptr(),
-            );
-        }
-        if AppendMenuW(
-            menu,
-            MF_POPUP | MF_STRING,
-            submenu as usize,
-            wide(title).as_ptr(),
-        ) == 0
-        {
-            DestroyMenu(submenu);
-        }
-    }
-}
-
 fn appearance_menu(window: HWND, state: &State) {
-    unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return;
-        }
-        let appearance = state.appearance.get();
-        options(
-            menu,
-            "Tema do overlay",
-            THEME_BASE,
-            THEMES.iter().map(|theme| theme.name),
-            appearance.theme,
-        );
-        options(
-            menu,
-            "Cor de destaque",
-            COLOR_BASE,
-            COLORS.iter().map(|(name, _)| *name),
-            appearance.color,
-        );
-        options(menu, "Fonte", FONT_BASE, FONTS, appearance.font);
-        options(
-            menu,
-            "Tamanho do overlay",
-            SIZE_BASE,
-            SCALES.iter().map(|(name, _)| *name),
-            appearance.size,
-        );
-        options(
-            menu,
-            "Opacidade do overlay",
-            OPACITY_BASE,
-            OPACITIES.iter().map(|(name, _)| *name),
-            appearance.opacity,
-        );
-        let position_label = if state.per_game.get() {
-            "Posição neste jogo"
-        } else {
-            "Posição padrão"
-        };
-        options(
-            menu,
-            position_label,
-            CORNER_BASE,
-            CORNERS,
-            state.corner.get(),
-        );
-        AppendMenuW(
-            menu,
-            MF_STRING | checked(appearance.show_low),
-            LOW,
-            wide("Mostrar 1% low").as_ptr(),
-        );
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(
-            menu,
-            MF_STRING | checked(startup::enabled()),
-            STARTUP,
-            wide("Iniciar com o Windows").as_ptr(),
-        );
-        show_button_menu(window, APPEARANCE, menu);
-    }
+    let appearance = state.appearance.get();
+    let Some(mut menu) = Popup::new(window, appearance) else {
+        return;
+    };
+    menu.heading("APARÊNCIA", 320);
+    menu.category(
+        "Tema do overlay",
+        THEME_BASE,
+        THEMES.iter().map(|theme| (theme.name, Some(theme.card))),
+        appearance.theme,
+    );
+    menu.category(
+        "Cor de destaque",
+        COLOR_BASE,
+        COLORS.iter().map(|(name, color)| (*name, Some(*color))),
+        appearance.color,
+    );
+    menu.category(
+        "Fonte",
+        FONT_BASE,
+        FONTS.map(|name| (name, None)),
+        appearance.font,
+    );
+    menu.category(
+        "Tamanho",
+        SIZE_BASE,
+        SCALES.iter().map(|(name, _)| (*name, None)),
+        appearance.size,
+    );
+    menu.category(
+        "Opacidade",
+        OPACITY_BASE,
+        OPACITIES.iter().map(|(name, _)| (*name, None)),
+        appearance.opacity,
+    );
+    let position_label = if state.per_game.get() {
+        "Posição neste jogo"
+    } else {
+        "Posição padrão"
+    };
+    menu.category(
+        position_label,
+        CORNER_BASE,
+        CORNERS.map(|name| (name, None)),
+        state.corner.get(),
+    );
+    menu.heading("EXIBIÇÃO E INICIALIZAÇÃO", 320);
+    menu.option(LOW, "Mostrar 1% low", "", 320, appearance.show_low);
+    menu.option(
+        STARTUP,
+        "Iniciar com o Windows",
+        "",
+        320,
+        startup::enabled(),
+    );
+    show_button_menu(window, state, APPEARANCE, menu);
 }
 
 fn gpu_menu(window: HWND, state: &State) {
+    let Some(mut menu) = Popup::new(window, state.appearance.get()) else {
+        return;
+    };
+    menu.heading("ADAPTADOR GRÁFICO", 324);
+    let selected = state.gpu_id.borrow();
+    menu.option(
+        GPU_BASE,
+        "Automática",
+        "GPU do jogo ou por atividade",
+        324,
+        selected.is_empty(),
+    );
+    let choices = state.gpu_choices.borrow();
+    if choices.is_empty() {
+        menu.option(0, "Selecione um jogo para listar as GPUs", "", 324, false);
+    } else {
+        for (index, (id, name)) in choices.iter().enumerate() {
+            menu.option(GPU_BASE + 1 + index, name, "", 324, *selected == *id);
+        }
+    }
+    drop(choices);
+    drop(selected);
+    show_button_menu(window, state, GPU_MENU, menu);
+}
+
+fn show_button_menu(window: HWND, state: &State, button: usize, menu: Popup) {
     unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
+        let mut anchor: RECT = zeroed();
+        if GetWindowRect(GetDlgItem(window, button as i32), &mut anchor) == 0 {
             return;
         }
-        let selected = state.gpu_id.borrow();
-        AppendMenuW(
-            menu,
-            MF_STRING | checked(selected.is_empty()),
-            GPU_BASE,
-            wide("Automática").as_ptr(),
-        );
-        let choices = state.gpu_choices.borrow();
-        if choices.is_empty() {
-            AppendMenuW(
-                menu,
-                MF_DISABLED | MF_STRING,
-                0,
-                wide("Selecione um jogo para listar as GPUs").as_ptr(),
-            );
+        let selected = track_menu(window, state, menu, anchor.left, anchor.bottom, 0);
+        if selected != 0 {
+            PostMessageW(window, ACTION, selected, 0);
         }
-        for (index, (id, name)) in choices.iter().enumerate() {
-            AppendMenuW(
-                menu,
-                MF_STRING | checked(*selected == *id),
-                GPU_BASE + 1 + index,
-                wide(&name.replace('&', "&&")).as_ptr(),
-            );
-        }
-        drop(choices);
-        drop(selected);
-        show_button_menu(window, GPU_MENU, menu);
     }
 }
 
-fn show_button_menu(window: HWND, button: usize, menu: HMENU) {
-    unsafe {
-        let mut anchor: RECT = zeroed();
-        GetWindowRect(GetDlgItem(window, button as i32), &mut anchor);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD,
-            anchor.left,
-            anchor.bottom,
-            0,
-            window,
-            null(),
-        );
-        DestroyMenu(menu);
-        if selected != 0 {
-            PostMessageW(window, ACTION, selected as usize, 0);
-        }
+fn track_menu(window: HWND, state: &State, menu: Popup, x: i32, y: i32, flags: u32) -> usize {
+    if state.popup.borrow().is_some() {
+        return 0;
     }
+    let handle = menu.root;
+    state.popup.replace(Some(menu));
+    // TrackPopupMenu dispatches owner-draw messages while the popup is open.
+    let selected =
+        unsafe { TrackPopupMenu(handle, TPM_RETURNCMD | flags, x, y, 0, window, null()) };
+    state.popup.take();
+    selected as usize
 }
 
 fn hide_to_tray(window: HWND, state: &State) {
@@ -862,36 +844,21 @@ fn restore(window: HWND) {
     }
 }
 
-fn tray_menu(window: HWND) {
+fn tray_menu(window: HWND, state: &State) {
+    let Some(mut menu) = Popup::new(window, state.appearance.get()) else {
+        return;
+    };
+    menu.heading("PULSO", 276);
+    menu.option(OPEN, "Abrir painel", "", 276, false);
+    menu.option(TOGGLE, "Mostrar ou ocultar overlay", "", 276, false);
+    menu.option(QUIT, "Encerrar Pulso", "", 276, false);
     unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
-            return;
-        }
-        AppendMenuW(menu, MF_STRING, OPEN, wide("Abrir Pulso").as_ptr());
-        AppendMenuW(
-            menu,
-            MF_STRING,
-            TOGGLE,
-            wide("Mostrar ou ocultar overlay").as_ptr(),
-        );
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, QUIT, wide("Encerrar Pulso").as_ptr());
         let mut point: POINT = zeroed();
         GetCursorPos(&mut point);
         SetForegroundWindow(window);
-        let action = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
-            window,
-            null(),
-        );
-        DestroyMenu(menu);
+        let action = track_menu(window, state, menu, point.x, point.y, TPM_RIGHTBUTTON);
         PostMessageW(window, WM_NULL, 0, 0);
-        match action as usize {
+        match action {
             OPEN => restore(window),
             id @ (TOGGLE | QUIT) => {
                 PostMessageW(window, ACTION, id, 0);
