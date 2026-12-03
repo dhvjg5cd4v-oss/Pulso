@@ -1,4 +1,4 @@
-# Pulso 0.8
+# Pulso 0.8.1
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -8,6 +8,8 @@ Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto 
 2. Abra `Pulso.exe`. Na primeira execução, clique em **Preparar** com internet. O botão executa `Preparar.cmd`, que baixa as versões oficiais do Intel PresentMon e do LibreHardwareMonitor para a pasta do programa e verifica o SHA-256 dos downloads.
 3. Clique em **Recolher** e abra o jogo em **tela cheia sem bordas** ou em **janela**.
 4. Com o jogo em foco, pressione **Ctrl + Shift + F8**. Repita para selecionar outro jogo ou reiniciar a captura.
+
+No League of Legends, você pode selecionar o cliente no lobby. O Pulso aguarda e passa a capturar o executável da partida quando ele entra em foco. Para exibir o overlay, use **Esc → Vídeo → Modo de janela → Sem bordas** dentro do jogo.
 
 **Ctrl + Shift + F10** mostra ou oculta o overlay. **Ctrl + Shift + F11** encerra o Pulso. Esses são os atalhos padrão. Para mudar um deles, clique na combinação correspondente no painel e pressione o novo atalho. Use Ctrl, Alt ou Shift junto com uma letra, um número ou uma tecla de função (exceto F12, reservada pelo Windows). **Restaurar atalhos** reaplica os padrões. O overlay some enquanto outro programa estiver em foco.
 

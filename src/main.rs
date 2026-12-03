@@ -6,6 +6,8 @@ mod appearance;
 mod frames;
 #[cfg(windows)]
 mod hotkeys;
+#[cfg(any(windows, test))]
+mod league;
 #[cfg(windows)]
 mod menu;
 #[cfg(windows)]

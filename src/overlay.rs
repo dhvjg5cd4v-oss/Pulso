@@ -1,6 +1,7 @@
 use crate::appearance::Appearance;
 use crate::frames::{FrameStats, Frames, GraphicsApi, HISTORY, read_capture};
 use crate::hotkeys::{Chord, EXIT, Hotkeys, SELECT, TOGGLE};
+use crate::league::{LeagueFollow, LeagueProcess};
 use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
 use crate::updater::{Update, UpdateEvent};
@@ -23,6 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::HiDpi::*;
@@ -71,7 +73,8 @@ struct Capture {
 }
 
 impl Capture {
-    fn start(executable: &Path, pid: u32) -> Result<Self, String> {
+    fn start(executable: &Path, target: ProcessIdentity) -> Result<Self, String> {
+        let pid = target.pid;
         let session = format!("Pulso-{}", std::process::id());
         let mut child = quiet_command(executable)
             .args([
@@ -100,19 +103,14 @@ impl Capture {
                 }
             });
         });
-        let path = process_path(pid);
-        let name = path
-            .as_deref()
-            .and_then(|path| path.rsplit('\\').next())
-            .map_or_else(|| format!("Processo {pid}"), str::to_owned);
         Ok(Self {
             child,
             frames,
             session,
             executable: executable.to_owned(),
             pid,
-            name,
-            profile: path.map(|path| path.to_lowercase()),
+            name: target.name,
+            profile: target.path.map(|path| path.to_lowercase()),
             started: Instant::now(),
         })
     }
@@ -211,6 +209,59 @@ fn foreground() -> Option<(HWND, u32)> {
     }
 }
 
+struct ProcessIdentity {
+    pid: u32,
+    name: String,
+    path: Option<String>,
+}
+
+impl ProcessIdentity {
+    fn read(pid: u32) -> Self {
+        let path = process_path(pid);
+        let name = path
+            .as_deref()
+            .and_then(|path| path.rsplit('\\').next())
+            .map(str::to_owned)
+            .or_else(|| process_name_from_snapshot(pid))
+            .unwrap_or_else(|| format!("Processo {pid}"));
+        Self { pid, name, path }
+    }
+
+    fn league(&self) -> LeagueProcess {
+        LeagueProcess::from_name(&self.name)
+    }
+}
+
+fn process_name_from_snapshot(pid: u32) -> Option<String> {
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..zeroed()
+        };
+        let mut found = Process32FirstW(snapshot, &mut entry) != 0;
+        let name = loop {
+            if !found {
+                break None;
+            }
+            if entry.th32ProcessID == pid {
+                let length = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                break Some(String::from_utf16_lossy(&entry.szExeFile[..length]));
+            }
+            found = Process32NextW(snapshot, &mut entry) != 0;
+        };
+        CloseHandle(snapshot);
+        name
+    }
+}
+
 fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -278,10 +329,12 @@ pub fn run() -> Result<(), String> {
     panel.set_shortcuts(&hotkeys.labels(), None);
     let mut updater = None::<Update>;
     let mut capture = None::<Capture>;
+    let mut league = LeagueFollow::default();
     let mut system = SystemSensors::default();
     let mut hardware = None;
     let mut enabled = true;
     let mut location = None;
+    let mut last_target_window = null_mut();
     let start = Instant::now();
 
     let hardware_library =
@@ -292,6 +345,7 @@ pub fn run() -> Result<(), String> {
         demo,
         dependencies_missing,
         None,
+        false,
         false,
         enabled,
         &view.borrow(),
@@ -338,6 +392,7 @@ pub fn run() -> Result<(), String> {
                     continue;
                 }
             }
+            let mut select_game = false;
             match event.message {
                 WM_HOTKEY if global_action == Some(EXIT) => break,
                 panel::ACTION if event.wParam == panel::QUIT => break,
@@ -373,18 +428,7 @@ pub fn run() -> Result<(), String> {
                     }
                 }
                 WM_HOTKEY if global_action == Some(SELECT) && !demo && presentmon.is_file() => {
-                    if let Some((_, pid)) = foreground() {
-                        capture = None;
-                        match Capture::start(&presentmon, pid) {
-                            Ok(new_capture) => {
-                                capture = Some(new_capture);
-                                enabled = true;
-                                drop(hardware.take());
-                                hardware = SensorProcess::start(&root, pid, &gpu_id);
-                            }
-                            Err(error) => message(&error),
-                        }
-                    }
+                    select_game = true;
                 }
                 panel::ACTION if event.wParam == panel::RESET_SHORTCUTS => {
                     editing_shortcut = None;
@@ -495,9 +539,44 @@ pub fn run() -> Result<(), String> {
             if dependencies_missing {
                 dependencies_missing = !presentmon.is_file() || !hardware_library.is_file();
             }
-            let stopped = capture
-                .as_mut()
-                .is_some_and(|capture| !matches!(capture.child.try_wait(), Ok(None)));
+            let focused = foreground();
+            let focused_pid = focused.map(|(_, pid)| pid);
+            let requested = if select_game {
+                focused_pid.map(|pid| {
+                    let target = ProcessIdentity::read(pid);
+                    league.select(pid, target.league());
+                    enabled = true;
+                    target
+                })
+            } else {
+                league
+                    .check(focused_pid, capture.as_ref().map(|capture| capture.pid))
+                    .map(ProcessIdentity::read)
+                    .filter(|target| target.league() == LeagueProcess::Match)
+            };
+            if let Some(target) = requested {
+                drop(capture.take());
+                drop(hardware.take());
+                if target.league() != LeagueProcess::Client {
+                    let pid = target.pid;
+                    match Capture::start(&presentmon, target) {
+                        Ok(new_capture) => {
+                            capture = Some(new_capture);
+                            hardware = SensorProcess::start(&root, pid, &gpu_id);
+                        }
+                        Err(error) => message(&error),
+                    }
+                }
+            }
+            let ended = capture.as_mut().map(|capture| capture.child.try_wait());
+            let stopped = ended
+                .as_ref()
+                .is_some_and(|status| !matches!(status, Ok(None)));
+            let failed = ended.is_some_and(|status| match status {
+                Ok(Some(exit)) => !exit.success(),
+                Ok(None) => false,
+                Err(_) => true,
+            });
             {
                 let mut view = view.borrow_mut();
                 if demo {
@@ -520,8 +599,10 @@ pub fn run() -> Result<(), String> {
                             frames.snapshot(Instant::now(), appearance.show_low)
                         })
                     };
-                    view.status = if stopped {
-                        "Captura parada · tente como administrador".into()
+                    view.status = if failed {
+                        "Falha na captura de frames".into()
+                    } else if stopped {
+                        "Captura encerrada".into()
                     } else if view.frames.is_none()
                         && capture.started.elapsed() >= Duration::from_secs(5)
                     {
@@ -545,6 +626,7 @@ pub fn run() -> Result<(), String> {
                     dependencies_missing,
                     capture.as_ref(),
                     stopped,
+                    league.active(),
                     enabled,
                     &view,
                 );
@@ -554,8 +636,7 @@ pub fn run() -> Result<(), String> {
                 .and_then(|capture| capture.profile.as_deref());
             let corner = profiles.corner(profile, appearance.corner);
             panel.position_context(corner, profile.is_some());
-            let target =
-                foreground().filter(|(_, pid)| capture.as_ref().is_some_and(|c| c.pid == *pid));
+            let target = focused.filter(|(_, pid)| capture.as_ref().is_some_and(|c| c.pid == *pid));
             let position = if demo {
                 let mut desktop: RECT = zeroed();
                 (SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut desktop as *mut RECT).cast(), 0)
@@ -587,7 +668,11 @@ pub fn run() -> Result<(), String> {
                 (area.bottom - height - inset).max(area.top)
             };
             let next = (left, top, width, height);
-            if location != Some(next) {
+            let target_window = target.map_or(null_mut(), |(window, _)| window);
+            if location != Some(next)
+                || last_target_window != target_window
+                || IsWindowVisible(window) == 0
+            {
                 if location.is_none_or(|previous| previous.2 != width || previous.3 != height) {
                     let radius = scale(CORNER, dpi);
                     let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
@@ -606,6 +691,7 @@ pub fn run() -> Result<(), String> {
                 ) != 0
                 {
                     location = Some(next);
+                    last_target_window = target_window;
                 }
             }
 
@@ -621,15 +707,17 @@ fn update_panel(
     dependencies_missing: bool,
     capture: Option<&Capture>,
     stopped: bool,
+    following_league: bool,
     enabled: bool,
     view: &View,
 ) {
+    let waiting_for_league = following_league && capture.is_none();
     let status = if demo {
         "Demonstração com dados simulados"
     } else if dependencies_missing {
         "Preparação inicial"
-    } else if stopped {
-        "Captura encerrada"
+    } else if waiting_for_league {
+        "Aguardando partida do LoL"
     } else if let Some(capture) = capture {
         &capture.name
     } else {
@@ -637,10 +725,16 @@ fn update_panel(
     };
     let detail = if dependencies_missing {
         "Clique em Preparar para instalar as dependências."
+    } else if waiting_for_league {
+        "Abra a partida em modo Sem bordas para exibir o overlay."
+    } else if stopped && following_league && view.status == "Captura encerrada" {
+        "Captura encerrada · aguardando a próxima partida."
     } else if stopped {
-        "Com o jogo aberto, selecione-o novamente."
+        &view.status
     } else if !demo && capture.is_none() {
         "Abra o jogo em janela ou tela cheia sem bordas."
+    } else if following_league && enabled && view.frames.is_some() {
+        "Partida detectada · se o overlay sumir, use Sem bordas."
     } else if enabled {
         &view.status
     } else {
