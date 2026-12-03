@@ -1,61 +1,153 @@
-use crate::overlay::rgb;
-use std::fs;
+use crate::{overlay::rgb, preferences};
 use std::io;
-use std::path::PathBuf;
 use windows_sys::Win32::Foundation::COLORREF;
 
-pub const COLORS: [(&str, COLORREF); 4] = [
+pub const COLORS: [(&str, COLORREF); 8] = [
     ("Menta", rgb(138, 234, 211)),
     ("Lavanda", rgb(201, 181, 255)),
     ("Azul", rgb(152, 205, 255)),
     ("Pêssego", rgb(255, 189, 158)),
+    ("Coral", rgb(255, 156, 164)),
+    ("Amarelo", rgb(255, 223, 142)),
+    ("Turquesa", rgb(114, 229, 235)),
+    ("Branco", rgb(239, 246, 250)),
 ];
 
-pub const FONTS: [&str; 3] = ["Segoe UI", "Arial", "Consolas"];
+pub const FONTS: [&str; 5] = ["Segoe UI", "Arial", "Consolas", "Tahoma", "Verdana"];
 
-#[derive(Clone, Copy, Debug, Default)]
+pub struct Theme {
+    pub name: &'static str,
+    pub background: COLORREF,
+    pub card: COLORREF,
+    pub line: COLORREF,
+    pub text: COLORREF,
+    pub muted: COLORREF,
+}
+
+pub const THEMES: [Theme; 5] = [
+    Theme {
+        name: "Grafite",
+        background: rgb(18, 22, 29),
+        card: rgb(27, 34, 44),
+        line: rgb(52, 66, 81),
+        text: rgb(239, 246, 250),
+        muted: rgb(168, 184, 199),
+    },
+    Theme {
+        name: "Meia-noite",
+        background: rgb(13, 22, 41),
+        card: rgb(26, 38, 64),
+        line: rgb(51, 72, 107),
+        text: rgb(235, 241, 255),
+        muted: rgb(175, 193, 221),
+    },
+    Theme {
+        name: "Ametista",
+        background: rgb(32, 20, 44),
+        card: rgb(48, 31, 63),
+        line: rgb(83, 58, 105),
+        text: rgb(251, 238, 255),
+        muted: rgb(213, 181, 228),
+    },
+    Theme {
+        name: "Floresta",
+        background: rgb(16, 30, 24),
+        card: rgb(26, 45, 35),
+        line: rgb(49, 77, 61),
+        text: rgb(239, 251, 242),
+        muted: rgb(174, 207, 186),
+    },
+    Theme {
+        name: "Preto",
+        background: rgb(5, 5, 5),
+        card: rgb(23, 23, 23),
+        line: rgb(58, 58, 58),
+        text: rgb(247, 247, 247),
+        muted: rgb(186, 186, 186),
+    },
+];
+
+pub const SCALES: [(&str, i32); 4] = [("85%", 85), ("100%", 100), ("115%", 115), ("130%", 130)];
+pub const OPACITIES: [(&str, u8); 4] = [("70%", 179), ("85%", 217), ("93%", 237), ("100%", 255)];
+
+#[derive(Clone, Copy, Debug)]
 pub struct Appearance {
     pub color: usize,
     pub font: usize,
+    pub theme: usize,
+    pub size: usize,
+    pub opacity: usize,
+    pub corner: usize,
+    pub show_low: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            color: 0,
+            font: 0,
+            theme: 0,
+            size: 1,
+            opacity: 2,
+            corner: 0,
+            show_low: false,
+        }
+    }
 }
 
 impl Appearance {
     pub fn accent(self) -> COLORREF {
         COLORS[self.color].1
     }
-
     pub fn family(self) -> &'static str {
         FONTS[self.font]
+    }
+    pub fn palette(self) -> &'static Theme {
+        &THEMES[self.theme]
+    }
+    pub fn scaled_dpi(self, dpi: i32) -> i32 {
+        (dpi * SCALES[self.size].1 + 50) / 100
+    }
+    pub fn alpha(self) -> u8 {
+        OPACITIES[self.opacity].1
     }
 
     pub fn load() -> Self {
         let mut settings = Self::default();
-        if let Some(text) = Self::path().and_then(|path| fs::read_to_string(path).ok()) {
-            for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
-                let Ok(index) = value.trim().parse::<usize>() else {
-                    continue;
-                };
-                match key.trim() {
-                    "cor" if index < COLORS.len() => settings.color = index,
-                    "fonte" if index < FONTS.len() => settings.font = index,
-                    _ => {}
-                }
+        for (key, value) in preferences::read("aparencia.ini")
+            .lines()
+            .filter_map(|line| line.split_once('='))
+        {
+            let Ok(index) = value.trim().parse::<usize>() else {
+                continue;
+            };
+            match key.trim() {
+                "cor" if index < COLORS.len() => settings.color = index,
+                "fonte" if index < FONTS.len() => settings.font = index,
+                "tema" if index < THEMES.len() => settings.theme = index,
+                "tamanho" if index < SCALES.len() => settings.size = index,
+                "opacidade" if index < OPACITIES.len() => settings.opacity = index,
+                "canto" if index < preferences::CORNERS.len() => settings.corner = index,
+                "low" => settings.show_low = index == 1,
+                _ => {}
             }
         }
         settings
     }
 
     pub fn save(self) -> io::Result<()> {
-        let path = Self::path().ok_or(io::Error::new(
-            io::ErrorKind::NotFound,
-            "LOCALAPPDATA indisponível",
-        ))?;
-        let folder = path.parent().expect("pasta Pulso");
-        fs::create_dir_all(folder)?;
-        fs::write(path, format!("cor={}\nfonte={}\n", self.color, self.font))
-    }
-
-    fn path() -> Option<PathBuf> {
-        std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("Pulso/aparencia.ini"))
+        preferences::write(
+            "aparencia.ini",
+            &format!(
+                "cor={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\ncanto={}\nlow={}\n",
+                self.color,
+                self.font,
+                self.theme,
+                self.size,
+                self.opacity,
+                self.corner,
+                usize::from(self.show_low)
+            ),
+        )
     }
 }

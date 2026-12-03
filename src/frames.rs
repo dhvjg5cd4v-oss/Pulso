@@ -4,6 +4,8 @@ use std::io::Read;
 use std::time::{Duration, Instant};
 
 const HISTORY: usize = 90;
+const LOW_WINDOW_SECONDS: f64 = 30.0;
+const LOW_SAMPLE_LIMIT: usize = 16_384;
 const FRESHNESS: Duration = Duration::from_millis(1800);
 
 pub fn read_capture(
@@ -93,6 +95,8 @@ struct Chain {
     count: u64,
     intervals: VecDeque<(f64, f64)>,
     api: Option<GraphicsApi>,
+    low_samples: VecDeque<(f64, f64)>,
+    low_cache: Option<(Instant, Option<f64>)>,
 }
 
 pub struct FrameStats {
@@ -100,6 +104,7 @@ pub struct FrameStats {
     pub frame_ms: Option<f64>,
     pub history: Vec<f64>,
     pub api: Option<GraphicsApi>,
+    pub low_fps: Option<f64>,
 }
 
 impl Frames {
@@ -121,6 +126,8 @@ impl Frames {
                     count: 0,
                     intervals: VecDeque::with_capacity(HISTORY),
                     api,
+                    low_samples: VecDeque::new(),
+                    low_cache: None,
                 },
             );
         }
@@ -131,16 +138,27 @@ impl Frames {
         if interval > 0.0 {
             if interval >= FRESHNESS.as_secs_f64() * 1000.0 {
                 chain.intervals.clear();
+                chain.low_samples.clear();
+                chain.low_cache = None;
                 return;
             }
             if chain.intervals.len() == HISTORY {
                 chain.intervals.pop_front();
             }
             chain.intervals.push_back((time, interval));
+            while chain
+                .low_samples
+                .front()
+                .is_some_and(|(first, _)| time - first > LOW_WINDOW_SECONDS)
+                || chain.low_samples.len() >= LOW_SAMPLE_LIMIT
+            {
+                chain.low_samples.pop_front();
+            }
+            chain.low_samples.push_back((time, interval));
         }
     }
 
-    pub fn snapshot(&self, now: Instant) -> Option<FrameStats> {
+    pub fn snapshot(&mut self, now: Instant, show_low: bool) -> Option<FrameStats> {
         let samples = |chain: &Chain| {
             chain.intervals.back().map_or(0, |(latest, _)| {
                 chain
@@ -153,7 +171,7 @@ impl Frames {
         };
         let chain = self
             .chains
-            .values()
+            .values_mut()
             .filter(|chain| now.saturating_duration_since(chain.seen) <= FRESHNESS)
             .max_by_key(|chain| (samples(chain), chain.count, chain.seen))?;
         let count = samples(chain);
@@ -169,7 +187,29 @@ impl Frames {
             frame_ms: chain.intervals.back().map(|&(_, ms)| ms),
             history: chain.intervals.iter().map(|&(_, ms)| ms).collect(),
             api: chain.api,
+            low_fps: if show_low { chain.low_fps(now) } else { None },
         })
+    }
+}
+
+impl Chain {
+    fn low_fps(&mut self, now: Instant) -> Option<f64> {
+        if let Some((cached_at, value)) = self.low_cache {
+            if now.saturating_duration_since(cached_at) < Duration::from_secs(1) {
+                return value;
+            }
+        }
+        let enough = self.low_samples.len() >= 120
+            && self.low_samples.back()?.0 - self.low_samples.front()?.0 >= 5.0;
+        let value = enough.then(|| {
+            let mut samples: Vec<f64> = self.low_samples.iter().map(|&(_, ms)| ms).collect();
+            let count = samples.len().div_ceil(100);
+            let start = samples.len() - count;
+            samples.select_nth_unstable_by(start, f64::total_cmp);
+            1000.0 * count as f64 / samples[start..].iter().sum::<f64>()
+        });
+        self.low_cache = Some((now, value));
+        value
     }
 }
 
@@ -186,13 +226,17 @@ mod tests {
             frames.push(chain, at, ms, api, now)
         })
         .unwrap();
-        let stats = frames.snapshot(now).unwrap();
+        let stats = frames.snapshot(now, false).unwrap();
         assert_eq!(frames.chains[b"a".as_slice()].count, 3);
         assert_eq!(stats.fps, Some(100.0));
         assert_eq!(stats.frame_ms, Some(12.0));
         assert_eq!(stats.api.map(GraphicsApi::label), Some("DXGI"));
         assert_eq!(stats.history, vec![8.0, 12.0]);
-        assert!(frames.snapshot(now + Duration::from_secs(2)).is_none());
+        assert!(
+            frames
+                .snapshot(now + Duration::from_secs(2), false)
+                .is_none()
+        );
     }
 
     #[test]
@@ -211,10 +255,29 @@ mod tests {
         frames.push(b"primary", 1.0, 40.0, None, now);
         frames.push(b"primary", 1.275, 10.0, None, now);
         frames.push(b"primary", 1.285, 10.0, None, now);
-        let stats = frames.snapshot(now).unwrap();
+        let stats = frames.snapshot(now, false).unwrap();
         assert_eq!(stats.fps, Some(100.0));
         assert_eq!(stats.frame_ms, Some(10.0));
         assert_eq!(stats.history, vec![40.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn one_percent_low_uses_the_slowest_frames_after_warmup() {
+        let mut frames = Frames::default();
+        let now = Instant::now();
+        frames.push(b"main", 0.0, 10.0, None, now);
+        assert_eq!(frames.snapshot(now, true).unwrap().low_fps, None);
+        for index in 1..=200 {
+            let ms = if index >= 198 { 50.0 } else { 10.0 };
+            frames.push(b"main", index as f64 * 0.03, ms, None, now);
+        }
+        assert_eq!(
+            frames
+                .snapshot(now + Duration::from_secs(1), true)
+                .unwrap()
+                .low_fps,
+            Some(20.0)
+        );
     }
 
     #[test]
@@ -223,7 +286,7 @@ mod tests {
         let mut frames = Frames::default();
         frames.push(b"primary", 0.01, 10.0, None, now);
         frames.push(b"primary", 3.01, 3000.0, None, now + Duration::from_secs(3));
-        let stats = frames.snapshot(now + Duration::from_secs(3)).unwrap();
+        let stats = frames.snapshot(now + Duration::from_secs(3), true).unwrap();
         assert_eq!(frames.chains[b"primary".as_slice()].count, 2);
         assert_eq!(stats.fps, None);
         assert!(stats.history.is_empty());

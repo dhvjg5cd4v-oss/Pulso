@@ -1,9 +1,9 @@
-param([Parameter(Mandatory=$true)][string]$Library)
+param([Parameter(Mandatory=$true)][string]$Library, [int]$GameProcessId = 0, [string]$GpuId = "")
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $culture = [Globalization.CultureInfo]::InvariantCulture
-[void][Reflection.Assembly]::LoadFrom($Library)
+$assembly = [Reflection.Assembly]::LoadFrom($Library)
 $computer = [LibreHardwareMonitor.Hardware.Computer]::new()
 $computer.IsCpuEnabled = $true
 $computer.IsGpuEnabled = $true
@@ -32,11 +32,108 @@ function Format-Sensor($value) {
     return '-'
 }
 
+function Get-GpuBindings($devices) {
+    $bindings = @{}
+    if ($devices.Count -lt 2 -or $GameProcessId -le 0 -or $GpuId) { return $bindings }
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class PulsoAdapter {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Open {
+        [MarshalAs(UnmanagedType.LPWStr)] public string Device;
+        public uint Handle, Low, High;
+    }
+
+    [DllImport("gdi32.dll")]
+    private static extern int D3DKMTOpenAdapterFromDeviceName(ref Open adapter);
+
+    [DllImport("gdi32.dll")]
+    private static extern int D3DKMTCloseAdapter(ref uint handle);
+
+    public static string Luid(string path) {
+        Open adapter = new Open { Device = path };
+        if (D3DKMTOpenAdapterFromDeviceName(ref adapter) != 0) return null;
+        D3DKMTCloseAdapter(ref adapter.Handle);
+        return String.Format("0x{0:x8}_0x{1:x8}", adapter.High, adapter.Low);
+    }
+}
+'@
+        $display = $assembly.GetType('LibreHardwareMonitor.Hardware.D3DDisplayDevice', $true)
+        $enumerate = $display.GetMethod('GetDeviceIdentifiers')
+        $actual = $display.GetMethod('GetActualDeviceIdentifier')
+        $paths = @($enumerate.Invoke($null, $null))
+        foreach ($device in $devices) {
+            $id = [string]$device.DeviceId
+            if (-not $id) { continue }
+            $candidates = @($paths | Where-Object {
+                $pathId = [string]$actual.Invoke($null, @($_))
+                ($pathId -eq $id) -or
+                    ($id -like 'PCI\*' -and
+                        ($pathId.IndexOf($id, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                         ($pathId -and $id.IndexOf($pathId, [StringComparison]::OrdinalIgnoreCase) -ge 0))) -or
+                    ($id -match '^0x([a-f0-9]{4})$' -and $pathId -match "VEN_8086&DEV_$($Matches[1])(?:&|\\)")
+            })
+            if ($candidates.Count -eq 1) {
+                $luid = [PulsoAdapter]::Luid($candidates[0])
+                if ($luid -and -not $bindings.ContainsKey($luid)) {
+                    $bindings[$luid] = [string]$device.Identifier
+                }
+            }
+        }
+    } catch {
+        # Keep manual and activity-based selection available.
+    }
+    return $bindings
+}
+
+function Get-GameGpu($bindings) {
+    if ($bindings.Count -eq 0) { return $null }
+    $engines = Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE 'pid_${GameProcessId}_%'" -OperationTimeoutSec 2 -ErrorAction Stop
+    $best3D = 0.0
+    $bestCompute = 0.0
+    $renderGpu = $null
+    $computeGpu = $null
+    foreach ($engine in $engines) {
+        if ($engine.Name -notmatch "^pid_${GameProcessId}_luid_(0x[0-9a-f]{8}_0x[0-9a-f]{8})_.*_engtype_(3D|Compute.*)$") { continue }
+        $gpu = $bindings[$Matches[1]]
+        if (-not $gpu) { continue }
+        $usage = [double]$engine.UtilizationPercentage
+        if ($Matches[2] -eq '3D' -and $usage -gt $best3D) {
+            $best3D = $usage
+            $renderGpu = $gpu
+        } elseif ($Matches[2] -ne '3D' -and $usage -gt $bestCompute) {
+            $bestCompute = $usage
+            $computeGpu = $gpu
+        }
+    }
+    if ($renderGpu) { return $renderGpu }
+    return $computeGpu
+}
+
 try {
     $computer.Open()
+    $devices = @($computer.Hardware | Where-Object { $_.HardwareType.ToString() -like 'Gpu*' })
+    $bindings = Get-GpuBindings $devices
+    $gameGpu = $null
+    $nextGpuQuery = [DateTime]::MinValue
     while ($true) {
+        if ($bindings.Count -gt 0 -and [DateTime]::UtcNow -ge $nextGpuQuery) {
+            try {
+                $identified = Get-GameGpu $bindings
+                if ($identified) { $gameGpu = $identified }
+            } catch {
+                $bindings.Clear()
+                $gameGpu = $null
+            }
+            $nextGpuQuery = [DateTime]::UtcNow.AddSeconds(2)
+        }
         $cpuPower = $null
         $bestGpu = $null
+        $gpus = @{}
+        $choices = @()
         foreach ($device in $computer.Hardware) {
             try { $device.Update() } catch { continue }
             $kind = $device.HardwareType.ToString()
@@ -49,18 +146,29 @@ try {
                 $memory = Read-Sensor $device 'SmallData' @('GPU Memory Used', 'D3D Dedicated Memory Used')
                 $memoryTotal = Read-Sensor $device 'SmallData' @('GPU Memory Total', 'D3D Dedicated Memory Total') -Positive
                 $score = if ($null -eq $load) { -1 } else { $load }
-                if ($null -eq $bestGpu -or $score -gt $bestGpu.Score) {
-                    $bestGpu = @{ Name = $device.Name; Score = $score; Load = $load; Power = $power; Memory = $memory; MemoryTotal = $memoryTotal }
-                }
+                $id = [string]$device.Identifier
+                $label = $device.Name -replace '[\r\n|]', ' '
+                $gpu = @{ Name = $label; Score = $score; Load = $load; Power = $power; Memory = $memory; MemoryTotal = $memoryTotal }
+                $gpus[$id] = $gpu
+                $choices += @($id, $label)
+                if ($null -eq $bestGpu -or $score -gt $bestGpu.Score) { $bestGpu = $gpu }
             }
         }
-        $name = if ($null -eq $bestGpu) { '' } else { $bestGpu.Name -replace '[\r\n|]', ' ' }
+        $source = 'activity'
+        if ($GpuId -and $gpus.ContainsKey($GpuId)) {
+            $bestGpu = $gpus[$GpuId]
+            $source = 'manual'
+        } elseif ($gameGpu -and $gpus.ContainsKey($gameGpu)) {
+            $bestGpu = $gpus[$gameGpu]
+            $source = 'game'
+        }
+        $name = if ($null -eq $bestGpu) { '' } else { $bestGpu.Name }
         $cpuState = if ($null -ne $cpuPower) { 'ready' }
             elseif (-not $pawnInstalled) { 'driver' }
             elseif (-not $elevated) { 'admin' }
             else { 'unsupported' }
         $message = @('PULSO', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
-            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name, $cpuState, (Format-Sensor $bestGpu.MemoryTotal))
+            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name, $cpuState, (Format-Sensor $bestGpu.MemoryTotal), $source) + $choices
         [Console]::WriteLine(($message -join '|'))
         Start-Sleep -Milliseconds 1000
     }

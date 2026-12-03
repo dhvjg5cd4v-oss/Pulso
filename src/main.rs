@@ -11,7 +11,11 @@ mod overlay;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]
+mod preferences;
+#[cfg(windows)]
 mod sensors;
+#[cfg(windows)]
+mod startup;
 #[cfg(windows)]
 mod updater;
 

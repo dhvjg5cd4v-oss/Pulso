@@ -116,6 +116,8 @@ pub struct HardwareSensors {
     pub vram_gib: Option<f64>,
     pub vram_total_gib: Option<f64>,
     pub gpu_name: String,
+    pub gpu_source: String,
+    pub gpu_choices: Vec<(String, String)>,
 }
 
 pub type HardwareFeed = Arc<Mutex<Option<(Instant, HardwareSensors)>>>;
@@ -158,6 +160,13 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
             .filter(|mib| *mib > 0.0)
             .map(|mib| mib / 1024.0),
         gpu_name: (*name).to_owned(),
+        gpu_source: state.get(2).copied().unwrap_or_default().to_owned(),
+        gpu_choices: state
+            .get(3..)
+            .unwrap_or_default()
+            .chunks_exact(2)
+            .map(|pair| (pair[0].to_owned(), pair[1].to_owned()))
+            .collect(),
     })
 }
 
@@ -173,11 +182,19 @@ mod tests {
         assert_eq!(sensors.gpu_watts, Some(87.0));
         assert_eq!(sensors.vram_total_gib, None);
 
-        let sensors = parse_hardware("PULSO|39.7|73|87|4096|GPU|ready|12288").unwrap();
+        let sensors = parse_hardware(
+            "PULSO|39.7|73|87|4096|GPU|ready|12288|game|/gpu/0|GPU|/gpu/1|Other GPU",
+        )
+        .unwrap();
         assert_eq!(sensors.cpu_watts, Some(39.7));
         assert_eq!(sensors.cpu_power_state, CpuPowerState::Ready);
         assert_eq!(sensors.vram_gib, Some(4.0));
         assert_eq!(sensors.vram_total_gib, Some(12.0));
         assert_eq!(sensors.gpu_name, "GPU");
+        assert_eq!(sensors.gpu_source, "game");
+        assert_eq!(
+            sensors.gpu_choices[1],
+            ("/gpu/1".into(), "Other GPU".into())
+        );
     }
 }
