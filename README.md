@@ -1,11 +1,17 @@
-# Pulso 0.8.2
+# Pulso 0.9
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
+## Instalar
+
+Execute `Pulso-0.9.0-Windows-x64-Setup.exe` da página de Releases. A instalação é por usuário, em `%LOCALAPPDATA%\Programs\Pulso`, com um atalho no menu Iniciar e a opção de criar outro na área de trabalho. Para remover o programa, procure **Pulso** em **Aplicativos instalados** nas configurações do Windows. As preferências ficam na conta do usuário.
+
+O ZIP portátil também está disponível. Para usá-lo, extraia a pasta inteira e abra `Pulso.exe`.
+
 ## Usar
 
-1. Extraia a pasta inteira do ZIP.
-2. Abra `Pulso.exe`. Na primeira execução, clique em **Preparar** com internet. O botão executa `Preparar.cmd`, que baixa as versões oficiais do Intel PresentMon e do LibreHardwareMonitor para a pasta do programa e verifica o SHA-256 dos downloads.
+1. Abra **Pulso** pelo menu Iniciar ou execute `Pulso.exe`.
+2. Na primeira execução, clique em **Preparar** com internet. O botão executa `Preparar.cmd`, que baixa as versões oficiais do Intel PresentMon e do LibreHardwareMonitor para a pasta do programa e verifica o SHA-256 dos downloads.
 3. Abra o jogo em **tela cheia sem bordas** ou em **janela**.
 4. No painel, clique em **Escolher janela**, selecione a janela do jogo e volte para ela. Você também pode pressionar **Ctrl + Shift + F8** com o jogo em foco. Os botões com combinações no painel editam os atalhos.
 
@@ -25,8 +31,8 @@ Os menus de Aparência, GPU e da área de notificação têm tema escuro. As op�
 - Em **Aparência → Posição neste jogo**, escolha um dos quatro cantos. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.
 - **Aparência → Mostrar 1% low** adiciona uma leitura opcional calculada pela média dos tempos dos 1% de frames mais lentos dos últimos 30 segundos. A leitura começa após pelo menos 5 segundos e 120 amostras.
 - **Aparência → Iniciar com o Windows** abre o Pulso recolhido na área de notificação ao entrar na conta atual. Se você mover o executável para outra pasta, desative e ative a opção novamente para atualizar o caminho.
-- Em **Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o ZIP antes de pedir sua confirmação. Ao confirmar, ele substitui os arquivos da própria pasta e reabre. A pasta `dependencias` e as preferências são preservadas.
-- Para acessar as versões no repositório privado, instale o [GitHub CLI](https://cli.github.com/) uma vez e execute `gh auth login --hostname github.com --web` no Terminal com a conta autorizada. Se acabou de instalar o GitHub CLI, reabra o Terminal e o Pulso. A primeira instalação com o atualizador é feita pelo ZIP da versão 0.4 ou posterior.
+- Em **Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. A pasta `dependencias` e as preferências são preservadas.
+- Para acessar as versões no repositório privado, instale o [GitHub CLI](https://cli.github.com/) uma vez e execute `gh auth login --hostname github.com --web` no Terminal com a conta autorizada. Se acabou de instalar o GitHub CLI, reabra o Terminal e o Pulso. Para migrar da edição portátil para a instalada, encerre a antiga e execute o instalador uma vez.
 
 ## O que as métricas mostram
 
@@ -49,4 +55,4 @@ O binário compilado fica em `target/release/pulso.exe`. Para executá-lo, copie
 
 ## Versões no GitHub
 
-O GitHub Actions compila e testa o programa no Windows a cada push e pull request. O ZIP fica disponível como artefato da execução. Ao enviar uma tag `vX.Y.Z` que corresponda à versão em `Cargo.toml`, o fluxo também publica o ZIP em **Releases**.
+O GitHub Actions compila e testa o programa no Windows a cada push e pull request. O ZIP fica disponível como artefato da execução. Ao enviar uma tag `vX.Y.Z` que corresponda à versão em `Cargo.toml`, o fluxo publica o ZIP e o instalador em **Releases**.

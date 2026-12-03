@@ -30,6 +30,22 @@ function Show-InstallError([string]$detail) {
     [void][Windows.Forms.MessageBox]::Show($detail, 'Atualização do Pulso')
 }
 
+function Wait-ForUpdateConsent([string]$version, [Diagnostics.Process]$parent) {
+    Send-Result 'ready' $version
+    if ([Console]::ReadLine() -cne 'install') { return $false }
+    $script:closing = $true
+    if (-not $parent.WaitForExit(60000)) {
+        Show-InstallError 'O Pulso ainda está aberto. Encerre o programa e tente novamente.'
+        return $false
+    }
+    return $true
+}
+
+function Get-InstalledDirectory {
+    if ($env:OS -ne 'Windows_NT') { return $null }
+    return Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Pulso' -Name InstallDir -ErrorAction SilentlyContinue
+}
+
 try {
     $parent = Get-Process -Id $ParentPid
     $null = $parent.Handle
@@ -52,11 +68,14 @@ try {
         return
     }
 
-    $assetName = "Pulso-$version-Windows-x64.zip"
+    $installedDirectory = Get-InstalledDirectory
+    $installed = $installedDirectory -and [IO.Path]::GetFullPath($installedDirectory).TrimEnd('\') -eq
+        [IO.Path]::GetFullPath($root).TrimEnd('\')
+    $assetName = if ($installed) { "Pulso-$version-Windows-x64-Setup.exe" } else { "Pulso-$version-Windows-x64.zip" }
     $asset = @($release.assets | Where-Object { $_.name -ceq $assetName })
     if ($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '^sha256:([a-f0-9]{64})$' -or
         $asset[0].size -le 0 -or $asset[0].size -gt 40MB) {
-        throw 'O ZIP da versão está ausente ou não tem um SHA-256 verificável.'
+        throw 'O pacote da versão está ausente ou não tem um SHA-256 verificável.'
     }
     $digest = $Matches[1]
     $stage = Join-Path $root ('.pulso-update-' + [guid]::NewGuid().ToString('N'))
@@ -65,10 +84,22 @@ try {
     New-Item -ItemType Directory -Path $incoming, $backup | Out-Null
     $archive = Join-Path $stage $assetName
     & $gh.Source release download $release.tag_name --repo $repository --pattern $assetName --output $archive 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'Não foi possível baixar o ZIP do GitHub.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Não foi possível baixar o pacote do GitHub.' }
     if ((Get-Item -LiteralPath $archive).Length -ne $asset[0].size -or
         (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
-        throw 'O ZIP baixado não passou na verificação de integridade.'
+        throw 'O pacote baixado não passou na verificação de integridade.'
+    }
+
+    if ($installed) {
+        if (-not (Wait-ForUpdateConsent $version $parent)) { return }
+        try {
+            $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR="' + $root + '"'))
+            $process = Start-Process -FilePath $archive -ArgumentList $arguments -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "O instalador encerrou com código $($process.ExitCode)." }
+        } finally {
+            Start-Pulso
+        }
+        return
     }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -95,13 +126,7 @@ try {
         if (-not $files.Contains($file)) { throw "Arquivo ausente no ZIP: $file." }
     }
 
-    Send-Result 'ready' $version
-    if ([Console]::ReadLine() -cne 'install') { return }
-    $closing = $true
-    if (-not $parent.WaitForExit(60000)) {
-        Show-InstallError 'O Pulso ainda está aberto. Encerre o programa e tente novamente.'
-        return
-    }
+    if (-not (Wait-ForUpdateConsent $version $parent)) { return }
 
     $changed = [Collections.Generic.List[string]]::new()
     try {

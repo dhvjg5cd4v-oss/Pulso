@@ -1,3 +1,5 @@
+param([string]$InnoCompiler)
+
 $ErrorActionPreference = 'Stop'
 
 $root = Resolve-Path (Join-Path $PSScriptRoot '../..')
@@ -29,6 +31,17 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $root 'src') -Destination $source -Recurse
     Compress-Archive -LiteralPath $app -DestinationPath $archive -Force
+    if ($InnoCompiler) {
+        $icon = Get-ChildItem -LiteralPath (Join-Path $root 'target/release/build') -Filter 'pulso.ico' -Recurse -File |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($null -eq $icon) {
+            throw 'Ícone do Pulso não encontrado na compilação.'
+        }
+        & $InnoCompiler "/DAppVersion=$version" "/DSourceDir=$app" "/DDistDir=$dist" "/DIconPath=$($icon.FullName)" (Join-Path $root 'installer/Pulso.iss')
+        if ($LASTEXITCODE -ne 0) {
+            throw "O Inno Setup falhou com código $LASTEXITCODE."
+        }
+    }
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
