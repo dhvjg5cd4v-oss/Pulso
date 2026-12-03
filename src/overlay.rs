@@ -5,6 +5,7 @@ use crate::league::{LeagueFollow, LeagueProcess};
 use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
 use crate::updater::{Update, UpdateEvent};
+use crate::window_picker;
 use crate::{
     preferences::{self, Profiles},
     startup,
@@ -201,22 +202,18 @@ struct View {
 }
 
 fn foreground() -> Option<(HWND, u32)> {
-    unsafe {
-        let window = GetForegroundWindow();
-        let mut pid = 0;
-        GetWindowThreadProcessId(window, &mut pid);
-        (pid != 0 && pid != std::process::id()).then_some((window, pid))
-    }
+    let window = unsafe { GetForegroundWindow() };
+    window_picker::process_id(window).map(|pid| (window, pid))
 }
 
-struct ProcessIdentity {
+pub(crate) struct ProcessIdentity {
     pid: u32,
-    name: String,
+    pub(crate) name: String,
     path: Option<String>,
 }
 
 impl ProcessIdentity {
-    fn read(pid: u32) -> Self {
+    pub(crate) fn read(pid: u32) -> Self {
         let path = process_path(pid);
         let name = path
             .as_deref()
@@ -227,7 +224,7 @@ impl ProcessIdentity {
         Self { pid, name, path }
     }
 
-    fn league(&self) -> LeagueProcess {
+    pub(crate) fn league(&self) -> LeagueProcess {
         LeagueProcess::from_name(&self.name)
     }
 }
@@ -348,6 +345,7 @@ pub fn run() -> Result<(), String> {
         false,
         false,
         enabled,
+        false,
         &view.borrow(),
     );
 
@@ -392,7 +390,7 @@ pub fn run() -> Result<(), String> {
                     continue;
                 }
             }
-            let mut select_game = false;
+            let mut selected_pid = None;
             match event.message {
                 WM_HOTKEY if global_action == Some(EXIT) => break,
                 panel::ACTION if event.wParam == panel::QUIT => break,
@@ -427,8 +425,28 @@ pub fn run() -> Result<(), String> {
                         );
                     }
                 }
-                WM_HOTKEY if global_action == Some(SELECT) && !demo && presentmon.is_file() => {
-                    select_game = true;
+                WM_HOTKEY if global_action == Some(SELECT) && !demo => {
+                    selected_pid = foreground().map(|(_, pid)| pid);
+                    if selected_pid.is_none() && GetForegroundWindow() == panel.window {
+                        message(
+                            "O painel está em foco. Clique em Escolher janela ou use o atalho com o jogo em foco.",
+                        );
+                    }
+                }
+                panel::SELECT_WINDOW => {
+                    if demo {
+                        message(
+                            "Abra Pulso.exe para capturar um jogo. A demonstração usa dados simulados.",
+                        );
+                    } else if window_picker::process_id(event.lParam as HWND)
+                        == Some(event.wParam as u32)
+                    {
+                        editing_shortcut = None;
+                        panel.set_shortcuts(&hotkeys.labels(), None);
+                        selected_pid = Some(event.wParam as u32);
+                    } else {
+                        message("Essa janela foi fechada. Abra Escolher janela novamente.");
+                    }
                 }
                 panel::ACTION if event.wParam == panel::RESET_SHORTCUTS => {
                     editing_shortcut = None;
@@ -541,13 +559,16 @@ pub fn run() -> Result<(), String> {
             }
             let focused = foreground();
             let focused_pid = focused.map(|(_, pid)| pid);
-            let requested = if select_game {
-                focused_pid.map(|pid| {
+            let requested = if let Some(pid) = selected_pid {
+                if presentmon.is_file() {
                     let target = ProcessIdentity::read(pid);
                     league.select(pid, target.league());
                     enabled = true;
-                    target
-                })
+                    Some(target)
+                } else {
+                    message("Clique em Preparar no painel para instalar o PresentMon.");
+                    None
+                }
             } else {
                 league
                     .check(focused_pid, capture.as_ref().map(|capture| capture.pid))
@@ -628,6 +649,9 @@ pub fn run() -> Result<(), String> {
                     stopped,
                     league.active(),
                     enabled,
+                    capture
+                        .as_ref()
+                        .is_some_and(|capture| focused_pid == Some(capture.pid)),
                     &view,
                 );
             }
@@ -709,6 +733,7 @@ fn update_panel(
     stopped: bool,
     following_league: bool,
     enabled: bool,
+    game_focused: bool,
     view: &View,
 ) {
     let waiting_for_league = following_league && capture.is_none();
@@ -732,7 +757,9 @@ fn update_panel(
     } else if stopped {
         &view.status
     } else if !demo && capture.is_none() {
-        "Abra o jogo em janela ou tela cheia sem bordas."
+        "Abra o jogo e clique em Escolher janela."
+    } else if enabled && !demo && !game_focused && view.frames.is_none() {
+        "Janela selecionada · volte ao jogo para ver o overlay."
     } else if following_league && enabled && view.frames.is_some() {
         "Partida detectada · se o overlay sumir, use Sem bordas."
     } else if enabled {

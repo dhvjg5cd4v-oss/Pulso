@@ -2,6 +2,7 @@ use crate::appearance::{Appearance, COLORS, FONTS, OPACITIES, SCALES, THEMES};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
 use crate::overlay::{BACK, CARD, Canvas, LINE, MUTED, WHITE, message, rgb, wide};
+use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
 use std::cell::{Cell, RefCell};
 use std::io::Error;
@@ -21,6 +22,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const ACTION: u32 = WM_APP + 1;
+pub const SELECT_WINDOW: u32 = WM_APP + 3;
 pub const TOGGLE: usize = 101;
 pub const QUIT: usize = 102;
 pub const PREPARE: usize = 103;
@@ -42,6 +44,7 @@ const LOW: usize = 360;
 pub const STARTUP: usize = 361;
 pub const GPU_BASE: usize = 400;
 const GPU_MENU: usize = 114;
+const CHOOSE_WINDOW: usize = 115;
 const STATUS: usize = 201;
 const DETAIL: usize = 202;
 const CPU_DETAIL: usize = 203;
@@ -81,6 +84,7 @@ impl Item {
                     | QUIT
                     | RESET_SHORTCUTS
                     | GPU_MENU
+                    | CHOOSE_WINDOW
             )
     }
 
@@ -93,7 +97,8 @@ const ITEMS: &[Item] = &[
     Item::new(0, "Pulso", (24, 18, 536, 43), 0),
     Item::new(0, "Monitor de desempenho para jogos", (26, 65, 530, 22), 1),
     Item::new(0, "CAPTURA", (42, 108, 483, 20), 3),
-    Item::new(STATUS, "", (42, 130, 498, 27), 2),
+    Item::new(STATUS, "", (42, 130, 338, 27), 2),
+    Item::new(CHOOSE_WINDOW, "Escolher janela", (391, 130, 152, 29), 4),
     Item::new(DETAIL, "", (42, 158, 487, 19), 1),
     Item::new(CPU_DETAIL, "", (42, 182, 361, 21), 1),
     Item::new(CPU_HELP, "Ajuda com a CPU", (413, 175, 130, 27), 4),
@@ -409,7 +414,7 @@ impl Panel {
             if editing.is_some() {
                 "Ctrl, Alt ou Shift + letra, número ou F1–F24 (exceto F12). Esc cancela."
             } else {
-                "Clique em um atalho para alterá-lo."
+                "Clique nas combinações acima para editar os atalhos."
             },
         );
     }
@@ -520,6 +525,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     appearance_menu(window, state);
                 } else if id == GPU_MENU {
                     gpu_menu(window, state);
+                } else if id == CHOOSE_WINDOW {
+                    window_menu(window, state);
                 } else if shortcut_action(id).is_some()
                     || matches!(
                         id,
@@ -648,8 +655,9 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, appearance: Appearance) {
         rect.right - rect.left,
         rect.bottom - rect.top,
     );
-    let on_card = item.CtlID as usize == CPU_HELP || shortcut_action(item.CtlID as usize).is_some();
-    let primary = matches!(item.CtlID as usize, HIDE | PREPARE);
+    let on_card = matches!(item.CtlID as usize, CPU_HELP | CHOOSE_WINDOW)
+        || shortcut_action(item.CtlID as usize).is_some();
+    let primary = matches!(item.CtlID as usize, HIDE | PREPARE | CHOOSE_WINDOW);
     let pressed = item.itemState & ODS_SELECTED != 0;
     let color = match (primary, pressed) {
         (true, true) => blend_accent(appearance.accent()),
@@ -803,17 +811,51 @@ fn gpu_menu(window: HWND, state: &State) {
     show_button_menu(window, state, GPU_MENU, menu);
 }
 
-fn show_button_menu(window: HWND, state: &State, button: usize, menu: Popup) {
-    unsafe {
-        let mut anchor: RECT = zeroed();
-        if GetWindowRect(GetDlgItem(window, button as i32), &mut anchor) == 0 {
-            return;
-        }
-        let selected = track_menu(window, state, menu, anchor.left, anchor.bottom, 0);
-        if selected != 0 {
-            PostMessageW(window, ACTION, selected, 0);
+fn window_menu(window: HWND, state: &State) {
+    let Some(mut menu) = Popup::new(window, state.appearance.get()) else {
+        return;
+    };
+    let choices = window_picker::choices();
+    menu.heading("ESCOLHER JANELA DO JOGO", 392);
+    if choices.is_empty() {
+        menu.option(
+            0,
+            "Nenhuma janela encontrada",
+            "Abra a partida e tente novamente.",
+            392,
+            false,
+        );
+    } else {
+        for (index, choice) in choices.iter().enumerate() {
+            menu.option(index + 1, &choice.title, &choice.detail, 392, false);
         }
     }
+    let selected = track_button_menu(window, state, CHOOSE_WINDOW, menu);
+    if let Some(choice) = selected.checked_sub(1).and_then(|index| choices.get(index)) {
+        unsafe {
+            PostMessageW(
+                window,
+                SELECT_WINDOW,
+                choice.pid as usize,
+                choice.window as isize,
+            );
+        }
+    }
+}
+
+fn show_button_menu(window: HWND, state: &State, button: usize, menu: Popup) {
+    let selected = track_button_menu(window, state, button, menu);
+    if selected != 0 {
+        unsafe { PostMessageW(window, ACTION, selected, 0) };
+    }
+}
+
+fn track_button_menu(window: HWND, state: &State, button: usize, menu: Popup) -> usize {
+    let mut anchor: RECT = unsafe { zeroed() };
+    if unsafe { GetWindowRect(GetDlgItem(window, button as i32), &mut anchor) } == 0 {
+        return 0;
+    }
+    track_menu(window, state, menu, anchor.left, anchor.bottom, 0)
 }
 
 fn track_menu(window: HWND, state: &State, menu: Popup, x: i32, y: i32, flags: u32) -> usize {

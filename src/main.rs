@@ -22,6 +22,8 @@ mod sensors;
 mod startup;
 #[cfg(windows)]
 mod updater;
+#[cfg(windows)]
+mod window_picker;
 
 #[cfg(windows)]
 fn main() {

@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "pulso"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "csv",
  "embed-resource",
