@@ -1,5 +1,17 @@
 use std::{env, fs, path::PathBuf};
 
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>
+"#;
+
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -7,12 +19,19 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     let icon = out.join("pulso.ico");
     fs::write(&icon, icon_bytes()).expect("write Pulso icon");
+    let manifest = out.join("pulso.manifest");
+    fs::write(&manifest, MANIFEST).expect("write Pulso manifest");
     let resource = out.join("pulso.rc");
     let icon_path = icon.to_string_lossy().replace('\\', "/");
-    fs::write(&resource, format!("1 ICON \"{icon_path}\"\n")).expect("write Pulso resource");
+    let manifest_path = manifest.to_string_lossy().replace('\\', "/");
+    fs::write(
+        &resource,
+        format!("1 ICON \"{icon_path}\"\n1 24 \"{manifest_path}\"\n"),
+    )
+    .expect("write Pulso resources");
     embed_resource::compile_for(&resource, ["pulso"], embed_resource::NONE)
         .manifest_required()
-        .expect("embed Pulso icon");
+        .expect("embed Pulso resources");
 }
 
 fn icon_bytes() -> Vec<u8> {

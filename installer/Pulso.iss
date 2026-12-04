@@ -53,7 +53,7 @@ Name: "{autodesktop}\Pulso"; Filename: "{app}\Pulso.exe"; WorkingDir: "{app}"; T
 Root: HKCU; Subkey: "Software\Pulso"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Run]
-Filename: "{app}\Pulso.exe"; Description: "Abrir o Pulso"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\Pulso.exe"; WorkingDir: "{app}"; Description: "Abrir o Pulso"; Flags: shellexec postinstall skipifsilent runasoriginaluser
 
 [UninstallDelete]
 Type: files; Name: "{app}\dependencias\PresentMon.exe"

@@ -17,6 +17,17 @@ try {
     if ((Get-FileHash $installed.FullName).Hash -ne (Get-FileHash './target/release/pulso.exe').Hash) {
         throw 'O executável instalado difere do compilado.'
     }
+    $manifestTool = Get-ChildItem -Path (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/*/x64/mt.exe') -File |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    $manifestPath = Join-Path $directory 'pulso-test.manifest'
+    & $manifestTool.FullName -nologo "-inputresource:$($installed.FullName);#1" "-out:$manifestPath"
+    if ($LASTEXITCODE -ne 0) { throw 'O executável instalado não tem um manifesto válido.' }
+    $manifest = [xml](Get-Content -LiteralPath $manifestPath -Raw)
+    $executionLevel = $manifest.SelectSingleNode('//*[local-name()="requestedExecutionLevel"]')
+    if ($executionLevel.level -ne 'asInvoker' -or $executionLevel.uiAccess -ne 'false') {
+        throw 'O Pulso deve abrir com as permissões do usuário.'
+    }
+    Remove-Item -LiteralPath $manifestPath
     if ((Get-ItemProperty -LiteralPath $registry -Name InstallDir).InstallDir -ne $directory) {
         throw 'O caminho da instalação não foi registrado.'
     }

@@ -4,7 +4,7 @@ Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto 
 
 ## Instalar
 
-Execute `Pulso-0.9.1-Windows-x64-Setup.exe` da página de Releases. A instalação é por usuário, em `%LOCALAPPDATA%\Programs\Pulso`, com um atalho no menu Iniciar e a opção de criar outro na área de trabalho. Para remover o programa, procure **Pulso** em **Aplicativos instalados** nas configurações do Windows. As preferências ficam na conta do usuário.
+Execute o instalador `Pulso-*-Windows-x64-Setup.exe` da página de Releases. A instalação é por usuário, em `%LOCALAPPDATA%\Programs\Pulso`, com um atalho no menu Iniciar e a opção de criar outro na área de trabalho. Para remover o programa, procure **Pulso** em **Aplicativos instalados** nas configurações do Windows. As preferências ficam na conta do usuário.
 
 O instalador e o ZIP portátil já incluem o PresentMon e a biblioteca do LibreHardwareMonitor. Para usar o ZIP, extraia a pasta inteira e abra `Pulso.exe`. As licenças e os links para os códigos-fonte dos componentes estão em [licencas/Fontes.md](licencas/Fontes.md).
 
