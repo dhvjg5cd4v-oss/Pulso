@@ -30,6 +30,8 @@ try {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $source
     }
     Copy-Item -LiteralPath (Join-Path $root 'src') -Destination $source -Recurse
+    & (Join-Path $root 'Preparar.ps1') -Destination (Join-Path $app 'dependencias') -Package
+    Copy-Item -LiteralPath (Join-Path $root 'licencas') -Destination $app -Recurse
     Compress-Archive -LiteralPath $app -DestinationPath $archive -Force
     if ($InnoCompiler) {
         $icon = Get-ChildItem -LiteralPath (Join-Path $root 'target/release/build') -Filter 'pulso.ico' -Recurse -File |

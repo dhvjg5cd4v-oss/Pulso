@@ -26,7 +26,27 @@ try {
         throw 'O atalho do menu Iniciar não foi criado.'
     }
 
-    New-Item -ItemType Directory -Path (Split-Path $sentinel) | Out-Null
+    $dependencies = Join-Path $directory 'dependencias'
+    $presentMon = Join-Path $dependencies 'PresentMon.exe'
+    $library = Join-Path $dependencies 'LibreHardwareMonitor/LibreHardwareMonitorLib.dll'
+    if ((Get-FileHash -LiteralPath $presentMon).Hash -ne 'b2a706bc6ad475749e3b7e3409263aa1e6906d45bdcf993f6dbc0f660188f1af' -or
+        -not (Test-Path -LiteralPath (Join-Path $directory 'licencas/Fontes.md') -PathType Leaf)) {
+        throw 'A instalação deve incluir o PresentMon original e as licenças.'
+    }
+    $env:PULSO_TEST_LIBRARY = $library
+    $desktopPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    $loadLibrary = @'
+$ErrorActionPreference = 'Stop'
+[void][Reflection.Assembly]::LoadFrom($env:PULSO_TEST_LIBRARY)
+[void][LibreHardwareMonitor.Hardware.Computer]::new()
+'@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($loadLibrary))
+    & $desktopPowerShell -NoProfile -NonInteractive -EncodedCommand $encoded
+    if ($LASTEXITCODE -ne 0) {
+        throw 'A biblioteca de sensores não pôde ser carregada na instalação limpa.'
+    }
+
+    New-Item -ItemType Directory -Path (Split-Path $sentinel) -Force | Out-Null
     Set-Content -LiteralPath $sentinel -Value 'manter' -NoNewline
     Install
     if ((Get-Content -LiteralPath $sentinel -Raw) -ne 'manter') {
@@ -36,6 +56,7 @@ try {
     $uninstaller = Get-ChildItem -LiteralPath $directory -Filter 'unins*.exe' -File | Select-Object -First 1
     $process = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $installed.FullName) -or
+        (Test-Path -LiteralPath $presentMon) -or (Test-Path -LiteralPath $library) -or
         (Test-Path -LiteralPath $shortcut) -or (Get-ItemPropertyValue -LiteralPath $registry -Name InstallDir -ErrorAction SilentlyContinue)) {
         throw 'A desinstalação não removeu os arquivos e registros gerenciados.'
     }

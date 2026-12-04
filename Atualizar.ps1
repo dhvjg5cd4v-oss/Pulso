@@ -112,7 +112,9 @@ try {
             if ($entry.FullName -cnotmatch '^Pulso/(.+)$') { continue }
             $relative = $Matches[1]
             if ($relative -cnotin $required -and
-                $relative -cnotmatch '^codigo-fonte/(?:Cargo\.(?:toml|lock)|src/[a-z0-9_]+\.rs)$') { continue }
+                $relative -cnotmatch '^codigo-fonte/(?:Cargo\.(?:toml|lock)|src/[a-z0-9_]+\.rs)$' -and
+                $relative -cnotmatch '^dependencias/(?:PresentMon\.exe|LibreHardwareMonitor/[a-zA-Z0-9.\-]+\.dll)$' -and
+                $relative -cnotmatch '^licencas/[a-zA-Z0-9.\-]+\.(?:txt|md)$') { continue }
             $totalBytes += $entry.Length
             if ($totalBytes -gt 40MB -or -not $files.Add($relative)) { throw 'Estrutura inválida no ZIP do Pulso.' }
             $stagedFile = Join-Path $incoming $relative

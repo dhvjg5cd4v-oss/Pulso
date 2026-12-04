@@ -4,16 +4,15 @@ Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto 
 
 ## Instalar
 
-Execute `Pulso-0.9.0-Windows-x64-Setup.exe` da página de Releases. A instalação é por usuário, em `%LOCALAPPDATA%\Programs\Pulso`, com um atalho no menu Iniciar e a opção de criar outro na área de trabalho. Para remover o programa, procure **Pulso** em **Aplicativos instalados** nas configurações do Windows. As preferências ficam na conta do usuário.
+Execute `Pulso-0.9.1-Windows-x64-Setup.exe` da página de Releases. A instalação é por usuário, em `%LOCALAPPDATA%\Programs\Pulso`, com um atalho no menu Iniciar e a opção de criar outro na área de trabalho. Para remover o programa, procure **Pulso** em **Aplicativos instalados** nas configurações do Windows. As preferências ficam na conta do usuário.
 
-O ZIP portátil também está disponível. Para usá-lo, extraia a pasta inteira e abra `Pulso.exe`.
+O instalador e o ZIP portátil já incluem o PresentMon e a biblioteca do LibreHardwareMonitor. Para usar o ZIP, extraia a pasta inteira e abra `Pulso.exe`. As licenças e os links para os códigos-fonte dos componentes estão em [licencas/Fontes.md](licencas/Fontes.md).
 
 ## Usar
 
 1. Abra **Pulso** pelo menu Iniciar ou execute `Pulso.exe`.
-2. Na primeira execução, clique em **Preparar** com internet. O botão executa `Preparar.cmd`, que baixa as versões oficiais do Intel PresentMon e do LibreHardwareMonitor para a pasta do programa e verifica o SHA-256 dos downloads.
-3. Abra o jogo em **tela cheia sem bordas** ou em **janela**.
-4. No painel, clique em **Escolher janela**, selecione a janela do jogo e volte para ela. Você também pode pressionar **Ctrl + Shift + F8** com o jogo em foco. Os botões com combinações no painel editam os atalhos.
+2. Abra o jogo em **tela cheia sem bordas** ou em **janela**.
+3. No painel, clique em **Escolher janela**, selecione a janela do jogo e volte para ela. Você também pode pressionar **Ctrl + Shift + F8** com o jogo em foco. Os botões com combinações no painel editam os atalhos.
 
 No League of Legends, **Escolher janela** identifica as opções **Partida** e **Cliente**. Se você selecionar o cliente no lobby, o Pulso aguarda e passa a capturar o executável da partida quando ele entra em foco. Para exibir o overlay, use **Esc → Vídeo → Modo de janela → Sem bordas** dentro do jogo.
 
@@ -31,7 +30,7 @@ Os menus de Aparência, GPU e da área de notificação têm tema escuro. As op�
 - Em **Aparência → Posição neste jogo**, escolha um dos quatro cantos. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.
 - **Aparência → Mostrar 1% low** adiciona uma leitura opcional calculada pela média dos tempos dos 1% de frames mais lentos dos últimos 30 segundos. A leitura começa após pelo menos 5 segundos e 120 amostras.
 - **Aparência → Iniciar com o Windows** abre o Pulso recolhido na área de notificação ao entrar na conta atual. Se você mover o executável para outra pasta, desative e ative a opção novamente para atualizar o caminho.
-- Em **Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. A pasta `dependencias` e as preferências são preservadas.
+- Em **Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. Os componentes incluídos recebem as versões do pacote, e as preferências são preservadas.
 - Para acessar as versões no repositório privado, instale o [GitHub CLI](https://cli.github.com/) uma vez e execute `gh auth login --hostname github.com --web` no Terminal com a conta autorizada. Se acabou de instalar o GitHub CLI, reabra o Terminal e o Pulso. Para migrar da edição portátil para a instalada, encerre a antiga e execute o instalador uma vez.
 
 ## O que as métricas mostram
@@ -51,7 +50,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-O binário compilado fica em `target/release/pulso.exe`. Para executá-lo, copie-o para a mesma pasta de `Preparar.cmd`. Feche o Pulso antes de substituir o executável. Os programas externos usados na captura e sensores têm suas próprias licenças e podem ser consultados nos projetos originais. [PresentMon](https://github.com/GameTechDev/PresentMon) · [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+O binário compilado fica em `target/release/pulso.exe`. Para executá-lo a partir do código-fonte, copie-o para a mesma pasta de `Preparar.cmd` e rode o script para obter as dependências. Feche o Pulso antes de substituir o executável. Os programas externos usados na captura e sensores têm suas próprias licenças e podem ser consultados nos projetos originais. [PresentMon](https://github.com/GameTechDev/PresentMon) · [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
 
 ## Versões no GitHub
 
