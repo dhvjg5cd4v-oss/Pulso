@@ -111,8 +111,12 @@ const CONTENT_WIDTH: i32 = 466;
 const MAX_CONTENT_WIDTH: i32 = 1120;
 const MAX_CONTENT_HEIGHT: i32 = 680;
 const BUTTON_PADDING: i32 = 10;
+const MENU_ARROW_PADDING: i32 = 25;
+const METRIC_LEFT: i32 = 186;
+const METRIC_CONTENT_WIDTH: i32 = 442;
+const METRIC_LABEL_GAP: i32 = 8;
 const METRIC_BUTTON_WIDTH: i32 = 76;
-const METRIC_BUTTON_GAP: i32 = 8;
+const METRIC_BUTTON_GAP: i32 = 6;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
@@ -211,7 +215,7 @@ const OVERVIEW_ITEMS: &[Item] = &[
     Item::action(CHOOSE_WINDOW, "Escolher janela", ACTION_LEFT, 182),
     Item::action(PREPARE, "Preparar", ACTION_RIGHT, 182),
     Item::new(0, "OVERLAY", (192, 263, 427, 20), 3),
-    Item::action(MONITOR_MENU, "Monitor · janela do jogo", ACTION_LEFT, 291),
+    Item::action(MONITOR_MENU, "Monitor · jogo em foco", ACTION_LEFT, 291),
     Item::action(TOGGLE, "Ocultar overlay", ACTION_RIGHT, 291),
 ];
 
@@ -259,12 +263,18 @@ const fn metric_rows() -> [Item; 4 * METRICS.len()] {
     while row < METRICS.len() {
         let y = 92 + row as i32 * 35;
         let base = METRIC_BASE + row * 3;
-        let actions = ACTION_LEFT + 430 - 3 * METRIC_BUTTON_WIDTH - 2 * METRIC_BUTTON_GAP;
+        let actions =
+            METRIC_LEFT + METRIC_CONTENT_WIDTH - 3 * METRIC_BUTTON_WIDTH - 2 * METRIC_BUTTON_GAP;
         let step = METRIC_BUTTON_WIDTH + METRIC_BUTTON_GAP;
         items[row * 4] = Item::new(
             METRIC_LABEL + row,
             "",
-            (ACTION_LEFT, y + 6, actions - ACTION_LEFT - 12, 23),
+            (
+                METRIC_LEFT,
+                y + 6,
+                actions - METRIC_LEFT - METRIC_LABEL_GAP,
+                23,
+            ),
             1,
         );
         items[row * 4 + 1] = Item::new(
@@ -320,7 +330,7 @@ const SHORTCUT_ITEMS: &[Item] = &[
     Item::new(0, "Atalhos", (174, 18, 466, 42), 0),
     Item::new(
         0,
-        "Selecionar o jogo em foco",
+        "Selecionar jogo em foco",
         (192, 104, ACTION_WIDTH, 22),
         1,
     ),
@@ -330,12 +340,7 @@ const SHORTCUT_ITEMS: &[Item] = &[
         (ACTION_RIGHT, 96, ACTION_WIDTH, COMPACT_HEIGHT),
         4,
     ),
-    Item::new(
-        0,
-        "Mostrar ou ocultar overlay",
-        (192, 145, ACTION_WIDTH, 22),
-        1,
-    ),
+    Item::new(0, "Alternar overlay", (192, 145, ACTION_WIDTH, 22), 1),
     Item::new(
         SHORTCUT_BASE + 1,
         "",
@@ -349,12 +354,7 @@ const SHORTCUT_ITEMS: &[Item] = &[
         (ACTION_RIGHT, 178, ACTION_WIDTH, COMPACT_HEIGHT),
         4,
     ),
-    Item::new(
-        0,
-        "Iniciar ou parar benchmark",
-        (192, 227, ACTION_WIDTH, 22),
-        1,
-    ),
+    Item::new(0, "Gravar benchmark", (192, 227, ACTION_WIDTH, 22), 1),
     Item::new(
         SHORTCUT_BASE + 3,
         "",
@@ -510,11 +510,24 @@ mod layout_tests {
                     assert_width(dc, label, available, dpi);
                 }
             }
-            for label in ["Iniciar com o Windows · não", "Captura automática · não"] {
+            for label in ["Iniciar no Windows · não", "Captura automática · não"] {
                 assert_width(
                     dc,
                     label,
                     scale(ACTION_WIDTH - 2 * BUTTON_PADDING, dpi),
+                    dpi,
+                );
+            }
+            for label in CORNERS.into_iter().chain([
+                "GPU · manual ausente",
+                "Monitor · jogo em foco",
+                "Monitor · tela ausente",
+                "Faixa horizontal",
+            ]) {
+                assert_width(
+                    dc,
+                    label,
+                    scale(ACTION_WIDTH - BUTTON_PADDING - MENU_ARROW_PADDING, dpi),
                     dpi,
                 );
             }
@@ -769,7 +782,7 @@ impl PanelLayout {
 
         let (mut x, y, mut width, height) = self.content(item.bounds);
         if page == Some(Page::Metrics) && item.id != 0 {
-            let (left, _, body_width, _) = self.content((ACTION_LEFT, 0, 430, 0));
+            let (left, _, body_width, _) = self.content((METRIC_LEFT, 0, METRIC_CONTENT_WIDTH, 0));
             let extra = self.content_width - CONTENT_WIDTH;
             let button = METRIC_BUTTON_WIDTH + (extra / 8).min(50);
             let gap = METRIC_BUTTON_GAP + (extra / 90).min(6);
@@ -779,7 +792,7 @@ impl PanelLayout {
                 width = button;
             } else {
                 x = left;
-                width = start - left - 12;
+                width = start - left - METRIC_LABEL_GAP;
             }
         } else if item.is_button() {
             let right = x + width;
@@ -1343,10 +1356,7 @@ impl Panel {
     }
 
     fn update_position(&self) {
-        self.update_text_if_changed(
-            PICK_POSITION,
-            &format!("Posição · {}", CORNERS[self.state.corner.get()]),
-        );
+        self.update_text_if_changed(PICK_POSITION, CORNERS[self.state.corner.get()]);
     }
 
     pub fn shortcuts_visible(&self) -> bool {
@@ -1357,9 +1367,9 @@ impl Panel {
         self.update_text(
             STARTUP,
             if startup::enabled() {
-                "Iniciar com o Windows · sim"
+                "Iniciar no Windows · sim"
             } else {
-                "Iniciar com o Windows · não"
+                "Iniciar no Windows · não"
             },
         );
     }
@@ -1448,8 +1458,8 @@ impl Panel {
     pub fn set_monitor_label(&self, monitor: Option<&Display>) {
         let label = match monitor {
             Some(monitor) => format!("Monitor · {}", monitor.title()),
-            None if self.state.monitor_id.borrow().is_empty() => "Monitor · janela do jogo".into(),
-            None => "Monitor · tela indisponível".into(),
+            None if self.state.monitor_id.borrow().is_empty() => "Monitor · jogo em foco".into(),
+            None => "Monitor · tela ausente".into(),
         };
         self.update_text(MONITOR_MENU, &label);
     }
@@ -1465,9 +1475,9 @@ impl Panel {
             selected.clone_into(&mut previous);
         }
         let label = match source {
-            "game" => "GPU · identificada pelo jogo",
+            "game" => "GPU · pelo jogo",
             "manual" => "GPU · seleção manual",
-            "activity" if !selected.is_empty() => "GPU · manual indisponível",
+            "activity" if !selected.is_empty() => "GPU · manual ausente",
             "activity" if devices.is_empty() => "GPU · indisponível",
             "activity" => "GPU · por atividade",
             _ => "GPU · automática",
@@ -1497,8 +1507,8 @@ impl Panel {
 
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.appearance.set(appearance);
+        self.update_text_if_changed(PICK_LAYOUT, LAYOUTS[appearance.layout]);
         for (id, field, value) in [
-            (PICK_LAYOUT, "Layout", LAYOUTS[appearance.layout]),
             (PICK_THEME, "Tema", THEMES[appearance.theme].name),
             (PICK_COLOR, "Cor", COLORS[appearance.color].0),
             (PICK_FONT, "Fonte", FONTS[appearance.font]),
@@ -2051,10 +2061,14 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
         SetTextColor(item.hDC, ink);
         let mut text_rect = rect;
         text_rect.left += s(if in_sidebar { 17 } else { BUTTON_PADDING });
-        text_rect.right -= s(if opens_menu { 30 } else { BUTTON_PADDING });
+        text_rect.right -= s(if opens_menu {
+            MENU_ARROW_PADDING
+        } else {
+            BUTTON_PADDING
+        });
         if opens_menu {
             let mut arrow = RECT {
-                left: rect.right - s(25),
+                left: rect.right - s(MENU_ARROW_PADDING),
                 right: rect.right - s(9),
                 ..rect
             };
