@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 pub const HISTORY: usize = 90;
 const LOW_WINDOW_SECONDS: f64 = 30.0;
-const LOW_SAMPLE_LIMIT: usize = 16_384;
+// Thirty seconds of presents fit even near 2,000 FPS.
+const LOW_SAMPLE_LIMIT: usize = 65_536;
+const LOW_MIN_SAMPLES: usize = 500;
 const FRESHNESS: Duration = Duration::from_millis(1800);
 
 pub fn read_capture(
@@ -190,7 +192,9 @@ impl Chain {
     fn push(&mut self, time: f64, interval: f64, api: Option<GraphicsApi>, now: Instant) {
         self.seen = now;
         self.count += 1;
-        self.api = api;
+        if api.is_some() {
+            self.api = api;
+        }
         if interval > 0.0 {
             if interval >= FRESHNESS.as_secs_f64() * 1000.0 {
                 self.intervals.clear();
@@ -220,8 +224,9 @@ impl Chain {
                 return value;
             }
         }
-        let enough = self.low_samples.len() >= 120
-            && self.low_samples.back()?.0 - self.low_samples.front()?.0 >= 5.0;
+        let span = self.low_samples.back()?.0 - self.low_samples.front()?.0;
+        let enough = (self.low_samples.len() >= LOW_MIN_SAMPLES && span >= 5.0)
+            || (self.low_samples.len() >= 120 && span >= LOW_WINDOW_SECONDS - 0.5);
         let value = enough.then(|| {
             let samples = &mut self.low_scratch;
             samples.clear();
@@ -304,17 +309,51 @@ mod tests {
         let now = Instant::now();
         frames.push(b"main", 0.0, 10.0, None, now);
         assert_eq!(frames.snapshot(now, true).unwrap().low_fps, None);
-        for index in 1..=200 {
-            let ms = if index >= 198 { 50.0 } else { 10.0 };
-            frames.push(b"main", index as f64 * 0.03, ms, None, now);
+        for index in 1..=120 {
+            frames.push(b"main", index as f64 * 0.03, 10.0, None, now);
         }
         assert_eq!(
             frames
                 .snapshot(now + Duration::from_secs(1), true)
                 .unwrap()
                 .low_fps,
-            Some(20.0)
+            None
         );
+        let later = now + Duration::from_millis(2100);
+        for index in 121..=600 {
+            let ms = if index >= 594 { 50.0 } else { 10.0 };
+            frames.push(b"main", index as f64 * 0.03, ms, None, later);
+        }
+        assert_eq!(frames.snapshot(later, true).unwrap().low_fps, Some(20.0));
+    }
+
+    #[test]
+    fn unknown_runtime_keeps_the_last_known_api_of_its_swap_chain() {
+        let now = Instant::now();
+        let mut frames = Frames::default();
+        frames.push(b"main", 1.0, 10.0, Some(GraphicsApi::Dxgi), now);
+        frames.push(b"main", 1.01, 10.0, None, now);
+        assert_eq!(
+            frames.snapshot(now, false).unwrap().api,
+            Some(GraphicsApi::Dxgi)
+        );
+        frames.push(b"main", 1.02, 10.0, Some(GraphicsApi::D3d9), now);
+        assert_eq!(
+            frames.snapshot(now, false).unwrap().api,
+            Some(GraphicsApi::D3d9)
+        );
+    }
+
+    #[test]
+    fn high_frame_rate_retains_the_thirty_second_low_window() {
+        let now = Instant::now();
+        let mut frames = Frames::default();
+        for index in 0..=40_000 {
+            frames.push(b"main", index as f64 / 1000.0, 1.0, None, now);
+        }
+        let chain = &frames.chains[b"main".as_slice()];
+        assert!(chain.low_samples.len() >= 30_000);
+        assert!(chain.low_samples.front().unwrap().0 >= 10.0);
     }
 
     #[test]

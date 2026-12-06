@@ -32,6 +32,8 @@ mod ui_paint;
 mod updater;
 #[cfg(windows)]
 mod window_picker;
+#[cfg(windows)]
+mod worker_job;
 
 #[cfg(windows)]
 fn main() {

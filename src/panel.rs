@@ -1,4 +1,5 @@
 use crate::appearance::{Appearance, COLORS, FONTS, LAYOUTS, OPACITIES, SCALES, THEMES};
+use crate::benchmark::DURATION_OPTIONS;
 use crate::displays::{self, Display};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
@@ -36,6 +37,8 @@ pub const QUIT: usize = 102;
 pub const PREPARE: usize = 103;
 const HIDE: usize = 104;
 const OPEN: usize = 105;
+const BENCHMARK_LIMIT_MENU: usize = 142;
+pub const BENCHMARK_LIMIT_BASE: usize = 5300;
 pub const CPU_HELP: usize = 106;
 pub const UPDATE: usize = 108;
 pub const RESET_SHORTCUTS: usize = 109;
@@ -284,7 +287,8 @@ const fn metric_rows() -> [Item; 4 * METRICS.len()] {
 }
 
 const BENCHMARK_ITEMS: &[Item] = &[
-    Item::new(0, "Benchmark", (174, 18, 466, 42), 0),
+    Item::new(0, "Benchmark", (174, 18, 238, 42), 0),
+    Item::new(BENCHMARK_LIMIT_MENU, "", (432, 21, 208, BUTTON_HEIGHT), 4),
     Item::new(
         BENCHMARK_STATUS,
         "Pronto para gravar",
@@ -538,11 +542,39 @@ mod layout_tests {
         }
         maximize(window);
         check_composited_page_switches(&panel);
+        check_metric_toggle_paints_immediately(&panel);
         if panel.state.tray.get() {
             hide_to_tray(window, &panel.state);
             assert_eq!(unsafe { IsWindowVisible(window) }, 0);
             restore(window, &panel.state);
             assert_ne!(unsafe { IsZoomed(window) }, 0);
+        }
+    }
+
+    fn check_metric_toggle_paints_immediately(panel: &Panel) {
+        let window = panel.window;
+        let mut appearance = Appearance::default();
+        let button = unsafe { GetDlgItem(window, METRIC_BASE as i32) };
+        assert_ne!(unsafe { IsWindowVisible(button) }, 0);
+        for label in ["Mostrar", "Ocultar", "Mostrar", "Ocultar"] {
+            unsafe {
+                SendMessageW(button, BM_CLICK, 0, 0);
+                let mut event = MSG::default();
+                assert_ne!(
+                    PeekMessageW(&mut event, window, ACTION, ACTION, PM_REMOVE),
+                    0
+                );
+                assert_eq!(event.wParam, METRIC_BASE);
+                assert!(apply_appearance_choice(&mut appearance, event.wParam));
+                panel.set_appearance(appearance);
+
+                let mut actual = [0u16; 24];
+                let size = GetWindowTextW(button, actual.as_mut_ptr(), actual.len() as i32);
+                assert_eq!(String::from_utf16_lossy(&actual[..size as usize]), label);
+                assert!(panel.state.page.get() == Page::Metrics);
+                assert_eq!(GetUpdateRect(window, null_mut(), 0), 0);
+                assert_eq!(GetUpdateRect(button, null_mut(), 0), 0);
+            }
         }
     }
 
@@ -747,6 +779,7 @@ struct State {
     monitor_id: RefCell<String>,
     page: Cell<Page>,
     prepare: Cell<bool>,
+    benchmark_minutes: Cell<u64>,
     popup: RefCell<Option<Popup>>,
     background: HBRUSH,
     card: HBRUSH,
@@ -896,15 +929,7 @@ impl State {
             }
         }
         drop(controls);
-        // Show the new controls and their painted background in the same frame.
-        unsafe {
-            RedrawWindow(
-                window,
-                null(),
-                null_mut(),
-                RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
-            )
-        };
+        redraw_panel(window);
     }
 
     fn item_for(&self, control: HWND) -> Option<Item> {
@@ -979,6 +1004,19 @@ fn pixels((x, y, width, height): (i32, i32, i32, i32), dpi: u32) -> RECT {
 
 fn scale(value: i32, dpi: u32) -> i32 {
     (value * dpi as i32 + 48) / 96
+}
+
+fn redraw_panel(window: HWND) {
+    // With WS_EX_COMPOSITED, complete the dark paint before returning to the
+    // message loop so changed labels do not wait for a subsequent page switch.
+    unsafe {
+        RedrawWindow(
+            window,
+            null(),
+            null_mut(),
+            RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+    }
 }
 
 fn window_dpi(window: HWND) -> u32 {
@@ -1071,6 +1109,7 @@ impl Panel {
                 monitor_id: RefCell::new(monitor_id),
                 page: Cell::new(Page::Overview),
                 prepare: Cell::new(false),
+                benchmark_minutes: Cell::new(15),
                 popup: RefCell::new(None),
                 background: CreateSolidBrush(BACK),
                 card: CreateSolidBrush(CARD),
@@ -1200,6 +1239,7 @@ impl Panel {
             panel.state.layout_window(window);
             panel.set_appearance(appearance);
             panel.set_profile(false, false);
+            panel.set_benchmark_limit(15);
             panel.refresh_startup();
             let in_tray = panel.state.add_to_tray(window);
             if !start_hidden || !in_tray {
@@ -1270,7 +1310,7 @@ impl Panel {
     }
 
     fn update_position(&self) {
-        self.update_text(
+        self.update_text_if_changed(
             PICK_POSITION,
             &format!("Posição · {}", CORNERS[self.state.corner.get()]),
         );
@@ -1312,6 +1352,11 @@ impl Panel {
         self.state.page.get() == Page::Benchmark
     }
 
+    pub fn set_benchmark_limit(&self, minutes: u64) {
+        self.state.benchmark_minutes.set(minutes);
+        self.update_text(BENCHMARK_LIMIT_MENU, &format!("Limite · {minutes} min"));
+    }
+
     pub fn benchmark_status(&self, title: &str, detail: &str, button: &str, enabled: bool) {
         self.update_text_if_changed(BENCHMARK_STATUS, title);
         self.update_text_if_changed(BENCHMARK_DETAIL, detail);
@@ -1322,6 +1367,26 @@ impl Panel {
                 EnableWindow(control, i32::from(enabled));
             }
         }
+    }
+
+    pub fn notify_benchmark_limit(&self, reason: &str) {
+        if !self.state.tray.get() {
+            return;
+        }
+        let mut data = self.state.tray_data(self.window);
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        for (unit, value) in data
+            .szInfoTitle
+            .iter_mut()
+            .zip("Benchmark do Pulso".encode_utf16())
+        {
+            *unit = value;
+        }
+        for (unit, value) in data.szInfo.iter_mut().take(255).zip(reason.encode_utf16()) {
+            *unit = value;
+        }
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     }
 
     pub fn benchmark_summary(&self, text: &str) {
@@ -1405,36 +1470,27 @@ impl Panel {
                 },
             ),
         ] {
-            self.update_text(id, &format!("{field} · {value}"));
+            self.update_text_if_changed(id, &format!("{field} · {value}"));
         }
         self.update_position();
         for (index, field) in appearance.metrics.order.into_iter().enumerate() {
             let base = METRIC_BASE + index * 3;
             let visible = appearance.metrics.shows(field);
-            self.update_text(METRIC_LABEL + index, field.label());
-            self.update_text(base, if visible { "Ocultar" } else { "Mostrar" });
-            unsafe {
-                EnableWindow(
-                    GetDlgItem(self.window, base as i32),
-                    i32::from(!visible || appearance.metrics.count() > 1),
-                );
-                EnableWindow(
-                    GetDlgItem(self.window, (base + 1) as i32),
-                    i32::from(index > 0),
-                );
-                EnableWindow(
-                    GetDlgItem(self.window, (base + 2) as i32),
-                    i32::from(index + 1 < METRICS.len()),
-                );
-            }
+            self.update_text_if_changed(METRIC_LABEL + index, field.label());
+            self.update_text_if_changed(base, if visible { "Ocultar" } else { "Mostrar" });
+            self.enable_if_changed(base, !visible || appearance.metrics.count() > 1);
+            self.enable_if_changed(base + 1, index > 0);
+            self.enable_if_changed(base + 2, index + 1 < METRICS.len());
         }
+        redraw_panel(self.window);
+    }
+
+    fn enable_if_changed(&self, id: usize, enabled: bool) {
         unsafe {
-            RedrawWindow(
-                self.window,
-                null(),
-                null_mut(),
-                RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN,
-            );
+            let button = GetDlgItem(self.window, id as i32);
+            if (IsWindowEnabled(button) != 0) != enabled {
+                EnableWindow(button, i32::from(enabled));
+            }
         }
     }
 
@@ -1510,6 +1566,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     gpu_menu(window, state);
                 } else if id == CHOOSE_WINDOW {
                     window_menu(window, state);
+                } else if id == BENCHMARK_LIMIT_MENU {
+                    benchmark_limit_menu(window, state);
                 } else if id == MONITOR_MENU {
                     monitor_menu(window, state);
                 } else if shortcut_action(id).is_some()
@@ -1933,9 +1991,9 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
     let mut label = [0u16; 96];
     let left_aligned = in_sidebar
         || (PICK_LAYOUT..=PICK_OPACITY).contains(&id)
-        || matches!(id, GPU_MENU | MONITOR_MENU);
-    let opens_menu =
-        (PICK_LAYOUT..=PICK_OPACITY).contains(&id) || matches!(id, GPU_MENU | MONITOR_MENU);
+        || matches!(id, GPU_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU);
+    let opens_menu = (PICK_LAYOUT..=PICK_OPACITY).contains(&id)
+        || matches!(id, GPU_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU);
     unsafe {
         let text_len = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
         let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
@@ -2092,6 +2150,23 @@ fn appearance_menu(window: HWND, state: &State, button: usize) {
     };
     menu.choices(title, base, choices, selected);
     show_button_menu(window, state, button, menu);
+}
+
+fn benchmark_limit_menu(window: HWND, state: &State) {
+    let Some(mut menu) = Popup::new(window, state.appearance.get()) else {
+        return;
+    };
+    menu.heading("DURAÇÃO MÁXIMA", 225);
+    for (index, minutes) in DURATION_OPTIONS.into_iter().enumerate() {
+        menu.option(
+            BENCHMARK_LIMIT_BASE + index,
+            &format!("{minutes} min"),
+            "",
+            225,
+            minutes == state.benchmark_minutes.get(),
+        );
+    }
+    show_button_menu(window, state, BENCHMARK_LIMIT_MENU, menu);
 }
 
 fn gpu_menu(window: HWND, state: &State) {

@@ -6,8 +6,8 @@
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$env:GH_PROMPT_DISABLED = '1'
-$env:GH_NO_UPDATE_NOTIFIER = '1'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $repository = 'dhvjg5cd4v-oss/Pulso'
 $root = $PSScriptRoot
 $stage = $null
@@ -49,16 +49,14 @@ function Get-InstalledDirectory {
 try {
     $parent = Get-Process -Id $ParentPid
     $null = $parent.Handle
-    $gh = Get-Command gh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $gh) {
-        throw 'Instale o GitHub CLI, execute gh auth login no Terminal e reabra o Pulso.'
+    try {
+        $release = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Uri "https://api.github.com/repos/$repository/releases/latest" -Headers @{
+            Accept = 'application/vnd.github+json'
+            'User-Agent' = 'Pulso'
+        }
+    } catch {
+        throw "Não foi possível consultar as versões no GitHub. $($_.Exception.Message)"
     }
-
-    $response = & $gh.Source api "repos/$repository/releases/latest" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Acesse o GitHub pelo Terminal com gh auth login. Use a conta que tem acesso ao repositório privado do Pulso.'
-    }
-    $release = $response | ConvertFrom-Json
     if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {
         throw 'O GitHub não retornou uma versão estável do Pulso.'
     }
@@ -83,8 +81,11 @@ try {
     $backup = Join-Path $stage 'backup'
     New-Item -ItemType Directory -Path $incoming, $backup | Out-Null
     $archive = Join-Path $stage $assetName
-    & $gh.Source release download $release.tag_name --repo $repository --pattern $assetName --output $archive 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'Não foi possível baixar o pacote do GitHub.' }
+    try {
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri "https://github.com/$repository/releases/download/v$version/$assetName" -OutFile $archive
+    } catch {
+        throw "Não foi possível baixar o pacote do GitHub. $($_.Exception.Message)"
+    }
     if ((Get-Item -LiteralPath $archive).Length -ne $asset[0].size -or
         (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
         throw 'O pacote baixado não passou na verificação de integridade.'

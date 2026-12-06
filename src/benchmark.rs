@@ -4,7 +4,16 @@ use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MAX_SAMPLES: usize = 500_000;
+const MAX_CHAIN_SAMPLES: usize = 500_000;
+const MAX_TOTAL_SAMPLES: usize = 2 * MAX_CHAIN_SAMPLES;
+#[cfg(windows)]
+pub const DURATION_OPTIONS: [u64; 4] = [5, 15, 30, 60];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleLimit {
+    SwapChain,
+    Memory,
+}
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -16,24 +25,34 @@ struct Sample {
 pub struct Recording {
     chains: HashMap<Vec<u8>, Vec<Sample>>,
     count: usize,
+    longest: usize,
 }
 
 impl Recording {
     pub fn push(&mut self, address: &[u8], time: f64, ms: f64) {
-        if self.full() || !time.is_finite() || !ms.is_finite() || ms <= 0.0 {
+        if self.sample_limit().is_some() || !time.is_finite() || !ms.is_finite() || ms <= 0.0 {
             return;
         }
         let sample = Sample { time, ms };
-        if let Some(chain) = self.chains.get_mut(address) {
+        let length = if let Some(chain) = self.chains.get_mut(address) {
             chain.push(sample);
+            chain.len()
         } else {
             self.chains.insert(address.to_owned(), vec![sample]);
-        }
+            1
+        };
+        self.longest = self.longest.max(length);
         self.count += 1;
     }
 
-    pub fn full(&self) -> bool {
-        self.count >= MAX_SAMPLES
+    pub fn sample_limit(&self) -> Option<SampleLimit> {
+        if self.longest >= MAX_CHAIN_SAMPLES {
+            Some(SampleLimit::SwapChain)
+        } else if self.count >= MAX_TOTAL_SAMPLES {
+            Some(SampleLimit::Memory)
+        } else {
+            None
+        }
     }
 
     pub fn export(self, directory: &Path, game: &str) -> io::Result<Summary> {
@@ -118,6 +137,21 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_chains_do_not_share_the_primary_sample_limit() {
+        let mut recording = Recording::default();
+        for index in 0..=MAX_CHAIN_SAMPLES / 2 {
+            let time = index as f64;
+            recording.push(b"game", time, 6.0);
+            recording.push(b"aux", time, 12.0);
+        }
+        assert!(recording.sample_limit().is_none());
+        for index in MAX_CHAIN_SAMPLES / 2 + 1..MAX_CHAIN_SAMPLES {
+            recording.push(b"game", index as f64, 6.0);
+        }
+        assert_eq!(recording.sample_limit(), Some(SampleLimit::SwapChain));
+    }
 
     #[test]
     fn export_uses_dominant_chain_and_preserves_a_long_frame() {

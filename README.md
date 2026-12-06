@@ -34,11 +34,11 @@ Os menus de Aparência, GPU, Monitor e da área de notificação têm tema escur
 - Em **Aparência**, a prévia usa dados simulados e atualiza com as escolhas de layout, cor, fonte, escala e opacidade. **Ampliar prévia** mostra a mesma composição em uma área maior.
 - Com um jogo selecionado e a captura ativa, mudanças no monitor, layout, posição, tema, escala, opacidade e métricas são salvas no perfil do executável. Jogos ainda sem perfil usam o padrão. **Aparência → Usar padrão neste jogo** restaura os ajustes globais para o jogo ativo. Edite os ajustes sem um jogo ativo para definir o padrão.
 - Em **Aparência → Posição**, escolha um canto ou centralize o overlay no topo ou no rodapé. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.
-- **Aparência → 1% low** adiciona uma leitura opcional calculada pela média dos tempos dos 1% de frames mais lentos dos últimos 30 segundos. A leitura começa após pelo menos 5 segundos e 120 amostras.
+- **Aparência → 1% low** adiciona uma leitura opcional calculada pela média dos tempos dos 1% de frames mais lentos dos últimos 30 segundos. O cálculo usa até 30 segundos de histórico. A leitura começa após pelo menos 5 segundos e 500 amostras, ou quando praticamente toda a janela está preenchida e há pelo menos 120 amostras.
 
 ## Benchmark
 
-Selecione o jogo e abra **Benchmark → Iniciar gravação** ou pressione **Ctrl + Shift + F9**. Use o mesmo atalho para parar. O Pulso também encerra a sessão se a captura do jogo terminar ou se ela atingir 15 minutos ou 500 mil amostras.
+Selecione o jogo e abra **Benchmark → Iniciar gravação** ou pressione **Ctrl + Shift + F9**. Use o mesmo atalho para parar. Escolha a duração máxima no botão **Limite** antes de iniciar a sessão. O Pulso salva e informa o motivo quando a captura termina, a duração é atingida ou chega ao limite de amostras por cadeia ou de memória.
 
 A última sessão mostra FPS médio, 1% low e o maior tempo de frame. O 1% low usa a média dos tempos dos 1% de frames mais lentos da sessão. **Abrir pasta dos CSVs** abre `%LOCALAPPDATA%\Pulso\Benchmarks`, onde cada gravação guarda os tempos de frame da cadeia de apresentação com mais amostras, o tempo relativo e o FPS instantâneo calculado por intervalo.
 
@@ -46,7 +46,7 @@ A última sessão mostra FPS médio, 1% low e o maior tempo de frame. O 1% low u
 
 - **Sistema → Iniciar com o Windows** abre o Pulso recolhido na área de notificação ao entrar na conta atual. Se você mover o executável para outra pasta, desative e ative a opção novamente para atualizar o caminho.
 - Em **Sistema → Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. Os componentes incluídos recebem as versões do pacote, e as preferências são preservadas.
-- Para acessar as versões no repositório privado, instale o [GitHub CLI](https://cli.github.com/) uma vez e execute `gh auth login --hostname github.com --web` no Terminal com a conta autorizada. Se acabou de instalar o GitHub CLI, reabra o Terminal e o Pulso. Para migrar da edição portátil para a instalada, encerre a antiga e execute o instalador uma vez.
+- A consulta de versões e o download usam o GitHub público. Para migrar da edição portátil para a instalada, encerre a antiga e execute o instalador uma vez.
 
 ## O que as métricas mostram
 

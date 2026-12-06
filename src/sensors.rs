@@ -127,7 +127,7 @@ pub type HardwareFeed = Arc<Mutex<Option<(Instant, HardwareSensors)>>>;
 pub fn snapshot(feed: &HardwareFeed) -> Option<HardwareSensors> {
     let guard = feed.lock().ok()?;
     let (read_at, sensors) = guard.as_ref()?;
-    (read_at.elapsed() <= Duration::from_secs(4)).then(|| sensors.clone())
+    (read_at.elapsed() <= Duration::from_secs(6)).then(|| sensors.clone())
 }
 
 pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {

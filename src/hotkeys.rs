@@ -136,19 +136,25 @@ impl Hotkeys {
     pub fn change(&mut self, action: usize, chord: Chord) -> Result<(), String> {
         let mut next = self.desired;
         next[action] = chord;
-        self.apply(next, Some(action))
+        self.apply(next, Some(action), save).map(|_| ())
     }
 
-    pub fn reset(&mut self) -> Result<(), String> {
-        self.apply(DEFAULTS, None)
+    pub fn reset(&mut self) -> Result<Vec<Chord>, String> {
+        self.apply(DEFAULTS, None, save)
     }
 
-    fn apply(&mut self, next: [Chord; ACTIONS], edited: Option<usize>) -> Result<(), String> {
+    fn apply(
+        &mut self,
+        next: [Chord; ACTIONS],
+        edited: Option<usize>,
+        persist: impl FnOnce([Chord; ACTIONS]) -> io::Result<()>,
+    ) -> Result<Vec<Chord>, String> {
         if !unique(&next) {
             return Err("Essa combinação já está em uso por outra ação do Pulso.".into());
         }
         let mut retained = [None; ACTIONS];
         let mut added = Vec::new();
+        let mut unavailable = Vec::new();
         for (action, chord) in next.into_iter().enumerate() {
             if self.registered[action].is_none()
                 && chord == self.desired[action]
@@ -169,6 +175,10 @@ impl Hotkeys {
                 .find(|id| !self.registered.contains(&Some(*id)) && !added.contains(id))
                 .expect("one ID per prior and proposed shortcut");
             if let Err(error) = chord.register(self.window, id) {
+                if edited.is_none() {
+                    unavailable.push(chord);
+                    continue;
+                }
                 for id in added {
                     self.unregister(id);
                 }
@@ -177,7 +187,7 @@ impl Hotkeys {
             added.push(id);
             retained[action] = Some(id);
         }
-        if let Err(error) = save(next) {
+        if let Err(error) = persist(next) {
             for id in added {
                 self.unregister(id);
             }
@@ -190,7 +200,7 @@ impl Hotkeys {
         }
         self.desired = next;
         self.registered = retained;
-        Ok(())
+        Ok(unavailable)
     }
 
     fn unregister(&self, id: i32) {
@@ -258,6 +268,33 @@ fn save(chords: [Chord; ACTIONS]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_occupied_default_does_not_rollback_other_hotkeys() {
+        let chosen = [VK_F17, VK_F18, VK_F19, VK_F20].map(default_chord);
+        let mut external = Hotkeys {
+            window: std::ptr::null_mut(),
+            desired: chosen,
+            registered: [Some(500), None, None, None],
+        };
+        if chosen[0].register(external.window, 500).is_err() {
+            external.registered[0] = None;
+        }
+        let mut hotkeys = Hotkeys {
+            window: std::ptr::null_mut(),
+            desired: DEFAULTS,
+            registered: [None; ACTIONS],
+        };
+        let unavailable = hotkeys
+            .apply(chosen, None, |saved| {
+                assert_eq!(saved, chosen);
+                Ok(())
+            })
+            .unwrap();
+        assert!(unavailable.contains(&chosen[0]));
+        assert_eq!(hotkeys.registered[0], None);
+        assert!(hotkeys.registered[1..].iter().any(Option::is_some));
+    }
 
     #[test]
     fn settings_reject_duplicate_reserved_and_unmodified_keys() {

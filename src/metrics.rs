@@ -10,6 +10,9 @@ pub enum Metric {
     GpuTemperature,
 }
 
+// Keep the metrics bitset wide enough for every card.
+const _: () = assert!(METRICS.len() <= u16::BITS as usize);
+
 pub const METRICS: [Metric; 8] = [
     Metric::Fps,
     Metric::Frame,
@@ -49,7 +52,7 @@ impl Metric {
         }
     }
 
-    fn bit(self) -> u8 {
+    fn bit(self) -> u16 {
         1 << self as u8
     }
 }
@@ -57,7 +60,7 @@ impl Metric {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Metrics {
     pub order: [Metric; METRICS.len()],
-    mask: u8,
+    mask: u16,
 }
 
 impl Default for Metrics {

@@ -1,8 +1,9 @@
 [package]
 name = "pulso"
-version = "0.12.3"
+version = "0.13.0"
 build = "src/build.rs"
 edition = "2024"
+rust-version = "1.88"
 description = "Overlay de desempenho para jogos no Windows"
 
 [dependencies]
@@ -16,6 +17,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Graphics_GdiPlus",
   "Win32_Security",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_JobObjects",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",

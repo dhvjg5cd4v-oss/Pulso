@@ -1,5 +1,5 @@
 use crate::appearance::Appearance;
-use crate::benchmark::{Recording, Summary};
+use crate::benchmark::{DURATION_OPTIONS, Recording, SampleLimit, Summary};
 use crate::displays;
 use crate::frames::{FrameStats, Frames, GraphicsApi, HISTORY, read_capture};
 use crate::hotkeys::{BENCHMARK, Chord, EXIT, Hotkeys, SELECT, TOGGLE};
@@ -9,6 +9,7 @@ use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
 use crate::updater::{Update, UpdateEvent};
 use crate::window_picker;
+use crate::worker_job::WorkerJob;
 use crate::{
     preferences::{self, OverlaySettings, Profiles},
     startup,
@@ -18,6 +19,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Error};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -39,6 +41,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const CORNER: i32 = 18;
 const INSET: i32 = 14;
 const DISPLAYS_CHANGED: u32 = WM_APP + 5;
+const OVERLAY_TIMER: usize = 1;
+const TRACE_SESSION: &str = "Pulso";
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -68,7 +72,7 @@ fn quiet_command(path: impl AsRef<Path>) -> Command {
 struct Capture {
     child: Child,
     frames: Arc<Mutex<Frames>>,
-    session: String,
+    job: WorkerJob,
     executable: PathBuf,
     pid: u32,
     name: String,
@@ -79,23 +83,25 @@ struct Capture {
 impl Capture {
     fn start(executable: &Path, target: ProcessIdentity) -> Result<Self, String> {
         let pid = target.pid;
-        let session = format!("Pulso-{}", std::process::id());
-        let mut child = quiet_command(executable)
-            .args([
-                "--process_id",
-                &pid.to_string(),
-                "--session_name",
-                &session,
-                "--stop_existing_session",
-                "--output_stdout",
-                "--v1_metrics",
-                "--no_track_display",
-                "--no_track_gpu",
-                "--no_track_input",
-                "--terminate_on_proc_exit",
-            ])
-            .stdout(Stdio::piped())
-            .spawn()
+        let job = WorkerJob::new().map_err(|error| format!("PresentMon: {error}"))?;
+        let mut child = job
+            .spawn(
+                quiet_command(executable)
+                    .args([
+                        "--process_id",
+                        &pid.to_string(),
+                        "--session_name",
+                        TRACE_SESSION,
+                        "--stop_existing_session",
+                        "--output_stdout",
+                        "--v1_metrics",
+                        "--no_track_display",
+                        "--no_track_gpu",
+                        "--no_track_input",
+                        "--terminate_on_proc_exit",
+                    ])
+                    .stdout(Stdio::piped()),
+            )
             .map_err(|error| format!("PresentMon: {error}"))?;
         let output = child.stdout.take().expect("saída configurada");
         let frames = Arc::new(Mutex::new(Frames::default()));
@@ -110,7 +116,7 @@ impl Capture {
         Ok(Self {
             child,
             frames,
-            session,
+            job,
             executable: executable.to_owned(),
             pid,
             name: target.name,
@@ -123,13 +129,16 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         // Stopping the trace first lets PresentMon flush and release the ETW session.
-        let _ = quiet_command(&self.executable)
-            .args([
-                "--session_name",
-                &self.session,
-                "--terminate_existing_session",
-            ])
-            .status();
+        if let Ok(mut stop) = self.job.spawn(quiet_command(&self.executable).args([
+            "--session_name",
+            TRACE_SESSION,
+            "--terminate_existing_session",
+        ])) {
+            if unsafe { WaitForSingleObject(stop.as_raw_handle(), 2000) } != WAIT_OBJECT_0 {
+                let _ = stop.kill();
+            }
+            let _ = stop.wait();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -137,6 +146,7 @@ impl Drop for Capture {
 
 struct SensorProcess {
     child: Child,
+    _job: WorkerJob,
     feed: HardwareFeed,
 }
 
@@ -165,7 +175,8 @@ impl SensorProcess {
         if !gpu.is_empty() {
             command.args(["-GpuId", gpu]);
         }
-        let mut child = command.spawn().ok()?;
+        let job = WorkerJob::new().ok()?;
+        let mut child = job.spawn(&mut command).ok()?;
         let output = child.stdout.take().expect("saída configurada");
         let feed = HardwareFeed::default();
         let sink = feed.clone();
@@ -178,7 +189,11 @@ impl SensorProcess {
                 }
             }
         });
-        Some(Self { child, feed })
+        Some(Self {
+            child,
+            _job: job,
+            feed,
+        })
     }
 }
 
@@ -327,7 +342,8 @@ pub fn run() -> Result<(), String> {
     panel.set_monitor_label(monitor.as_ref());
     let mut profiles = Profiles::load();
     let mut current_game = None::<String>;
-    let mut benchmarks = Benchmarks::default();
+    let mut benchmarks = Benchmarks::load();
+    panel.set_benchmark_limit(benchmarks.minutes);
     let mut gpu_id = preferences::read("gpu.txt").trim().to_owned();
     panel.set_gpus(&[], &gpu_id, "");
     unsafe { SetLayeredWindowAttributes(window, 0, settings.appearance.alpha(), LWA_ALPHA) };
@@ -361,7 +377,7 @@ pub fn run() -> Result<(), String> {
     );
 
     unsafe {
-        if SetTimer(window, 1, 100, None) == 0 {
+        if SetTimer(window, OVERLAY_TIMER, 100, None) == 0 {
             return Err(format!(
                 "Não foi possível iniciar o monitoramento: {}",
                 Error::last_os_error()
@@ -414,6 +430,22 @@ pub fn run() -> Result<(), String> {
                 }
                 panel::ACTION if event.wParam == panel::BENCHMARK && !demo => {
                     benchmarks.toggle(capture.as_mut());
+                }
+                panel::ACTION
+                    if (panel::BENCHMARK_LIMIT_BASE
+                        ..panel::BENCHMARK_LIMIT_BASE + DURATION_OPTIONS.len())
+                        .contains(&event.wParam) =>
+                {
+                    let minutes = DURATION_OPTIONS[event.wParam - panel::BENCHMARK_LIMIT_BASE];
+                    match preferences::write("benchmark-minutes.txt", &minutes.to_string()) {
+                        Ok(()) => {
+                            benchmarks.minutes = minutes;
+                            panel.set_benchmark_limit(minutes);
+                        }
+                        Err(error) => {
+                            message(&format!("Não foi possível salvar a duração. {error}"))
+                        }
+                    }
                 }
                 panel::ACTION if event.wParam == panel::OPEN_BENCHMARKS => {
                     if let Err(error) = open_benchmarks(panel.window) {
@@ -474,10 +506,20 @@ pub fn run() -> Result<(), String> {
                 }
                 panel::ACTION if event.wParam == panel::RESET_SHORTCUTS => {
                     editing_shortcut = None;
-                    if let Err(error) = hotkeys.reset() {
-                        message(&error);
-                    }
+                    let restored = hotkeys.reset();
                     panel.set_shortcuts(&hotkeys.labels(), None);
+                    match restored {
+                        Ok(unavailable) if !unavailable.is_empty() => message(&format!(
+                            "Os atalhos disponíveis foram restaurados. Em uso pelo Windows ou por outro programa: {}.",
+                            unavailable
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        )),
+                        Err(error) => message(&error),
+                        _ => {}
+                    }
                 }
                 panel::ACTION if event.wParam == panel::STARTUP => {
                     if let Err(error) = startup::set_enabled(!startup::enabled()) {
@@ -553,7 +595,7 @@ pub fn run() -> Result<(), String> {
                         ) {
                             Ok(()) => {
                                 settings = next;
-                                monitor = apply_settings(window, &view, &panel, &settings);
+                                apply_appearance(window, &view, &panel, settings.appearance);
                                 panel.set_profile(current_game.is_some(), current_game.is_some());
                             }
                             Err(error) => {
@@ -575,7 +617,7 @@ pub fn run() -> Result<(), String> {
                         panel.set_shortcuts(&hotkeys.labels(), editing_shortcut);
                     }
                 }
-                WM_TIMER => {}
+                WM_TIMER if event.hwnd == window && event.wParam == OVERLAY_TIMER => {}
                 _ => {
                     let panel_message =
                         event.hwnd == panel.window || IsChild(panel.window, event.hwnd) != 0;
@@ -849,22 +891,46 @@ fn apply_settings(
     panel: &Panel,
     settings: &OverlaySettings,
 ) -> Option<displays::Display> {
-    view.borrow_mut().appearance = settings.appearance;
-    panel.set_appearance(settings.appearance);
-    unsafe { SetLayeredWindowAttributes(window, 0, settings.appearance.alpha(), LWA_ALPHA) };
+    apply_appearance(window, view, panel, settings.appearance);
     panel.set_monitor_id(&settings.monitor);
     let monitor = displays::preferred(&settings.monitor);
     panel.set_monitor_label(monitor.as_ref());
     monitor
 }
 
-#[derive(Default)]
+fn apply_appearance(window: HWND, view: &RefCell<View>, panel: &Panel, appearance: Appearance) {
+    let previous = std::mem::replace(&mut view.borrow_mut().appearance, appearance);
+    panel.set_appearance(appearance);
+    if previous.alpha() != appearance.alpha() {
+        unsafe { SetLayeredWindowAttributes(window, 0, appearance.alpha(), LWA_ALPHA) };
+    }
+}
+
 struct Benchmarks {
     started: Option<Instant>,
+    minutes: u64,
+    active_minutes: u64,
+    stop_reason: Option<&'static str>,
     export: Option<thread::JoinHandle<io::Result<Summary>>>,
 }
 
 impl Benchmarks {
+    fn load() -> Self {
+        let minutes = preferences::read("benchmark-minutes.txt")
+            .trim()
+            .parse()
+            .ok()
+            .filter(|value| DURATION_OPTIONS.contains(value))
+            .unwrap_or(15);
+        Self {
+            started: None,
+            minutes,
+            active_minutes: minutes,
+            stop_reason: None,
+            export: None,
+        }
+    }
+
     fn toggle(&mut self, capture: Option<&mut Capture>) {
         if self.started.is_some() {
             self.stop(capture.as_deref());
@@ -874,6 +940,8 @@ impl Benchmarks {
             && let Ok(mut frames) = capture.frames.lock()
         {
             frames.recording = Some(Recording::default());
+            self.active_minutes = self.minutes;
+            self.stop_reason = None;
             self.started = Some(Instant::now());
         }
     }
@@ -906,14 +974,33 @@ impl Benchmarks {
     ) {
         if let Some(started) = self.started {
             let elapsed = started.elapsed().as_secs();
-            if stopped
-                || elapsed >= 15 * 60
-                || capture.is_some_and(|capture| {
-                    capture.frames.lock().ok().is_some_and(|frames| {
-                        frames.recording.as_ref().is_some_and(Recording::full)
+            let reason = if stopped {
+                Some("Captura encerrada pelo jogo.")
+            } else if elapsed >= self.active_minutes * 60 {
+                Some("Limite de duração atingido.")
+            } else {
+                capture
+                    .and_then(|capture| {
+                        capture
+                            .frames
+                            .lock()
+                            .ok()?
+                            .recording
+                            .as_ref()?
+                            .sample_limit()
                     })
-                })
-            {
+                    .map(|limit| match limit {
+                        SampleLimit::SwapChain => {
+                            "A cadeia de apresentação atingiu o limite de amostras."
+                        }
+                        SampleLimit::Memory => "Limite de memória da gravação atingido.",
+                    })
+            };
+            if let Some(reason) = reason {
+                self.stop_reason = Some(reason);
+                if !stopped {
+                    panel.notify_benchmark_limit(reason);
+                }
                 self.stop(capture);
             } else {
                 if panel.benchmark_visible() {
@@ -938,7 +1025,7 @@ impl Benchmarks {
             .is_some_and(|export| export.is_finished())
         {
             let report = self.export.take().expect("finished export").join();
-            let summary = match report {
+            let mut summary = match report {
                 Ok(Ok(result)) => format!(
                     "FPS médio  {}    ·    1% low  {}\r\nPico  {}    ·    {} frames\r\nCSV salvo na pasta Benchmarks.",
                     metric(Some(result.average_fps), 1, ""),
@@ -949,6 +1036,10 @@ impl Benchmarks {
                 Ok(Err(error)) => format!("Falha ao salvar. {error}"),
                 Err(_) => "O benchmark não pôde ser salvo.".to_owned(),
             };
+            if let Some(reason) = self.stop_reason.take() {
+                summary.push_str("\r\n");
+                summary.push_str(reason);
+            }
             panel.benchmark_summary(&summary);
         }
         if !panel.benchmark_visible() {
@@ -957,7 +1048,8 @@ impl Benchmarks {
         if self.export.is_some() {
             panel.benchmark_status(
                 "Salvando a sessão",
-                "Gerando o CSV com os tempos de frame.",
+                self.stop_reason
+                    .unwrap_or("Gerando o CSV com os tempos de frame."),
                 "Salvando…",
                 false,
             );
