@@ -3,7 +3,7 @@ use crate::displays::{self, Display};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
 use crate::metrics::{METRICS, Metrics};
-use crate::overlay::{BACK, CARD, Canvas, MUTED, WHITE, draw_preview, message, rgb, wide};
+use crate::overlay::{BACK, CARD, MUTED, WHITE, draw_preview, message, rgb, wide};
 use crate::ui_paint::{GdiPlus, Paint};
 use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
@@ -98,7 +98,14 @@ const BRAND_HEIGHT: i32 = 36;
 const LOGO_SIZE: i32 = 24;
 const BORDER: COLORREF = rgb(46, 58, 73);
 const BUTTON: COLORREF = rgb(39, 50, 63);
-const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+const STYLE: u32 = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+const CONTENT_LEFT: i32 = 174;
+const CONTENT_WIDTH: i32 = 466;
+const MAX_CONTENT_WIDTH: i32 = 1120;
+const MAX_CONTENT_HEIGHT: i32 = 680;
+const BUTTON_PADDING: i32 = 10;
+const METRIC_BUTTON_WIDTH: i32 = 76;
+const METRIC_BUTTON_GAP: i32 = 8;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
@@ -245,10 +252,32 @@ const fn metric_rows() -> [Item; 4 * METRICS.len()] {
     while row < METRICS.len() {
         let y = 92 + row as i32 * 35;
         let base = METRIC_BASE + row * 3;
-        items[row * 4] = Item::new(METRIC_LABEL + row, "", (192, y + 6, 206, 23), 1);
-        items[row * 4 + 1] = Item::new(base, "Mostrar", (407, y, 98, COMPACT_HEIGHT), 4);
-        items[row * 4 + 2] = Item::new(base + 1, "Subir", (515, y, 49, COMPACT_HEIGHT), 4);
-        items[row * 4 + 3] = Item::new(base + 2, "Descer", (572, y, 49, COMPACT_HEIGHT), 4);
+        let actions = ACTION_LEFT + 430 - 3 * METRIC_BUTTON_WIDTH - 2 * METRIC_BUTTON_GAP;
+        let step = METRIC_BUTTON_WIDTH + METRIC_BUTTON_GAP;
+        items[row * 4] = Item::new(
+            METRIC_LABEL + row,
+            "",
+            (ACTION_LEFT, y + 6, actions - ACTION_LEFT - 12, 23),
+            1,
+        );
+        items[row * 4 + 1] = Item::new(
+            base,
+            "Mostrar",
+            (actions, y, METRIC_BUTTON_WIDTH, COMPACT_HEIGHT),
+            4,
+        );
+        items[row * 4 + 2] = Item::new(
+            base + 1,
+            "Subir",
+            (actions + step, y, METRIC_BUTTON_WIDTH, COMPACT_HEIGHT),
+            4,
+        );
+        items[row * 4 + 3] = Item::new(
+            base + 2,
+            "Descer",
+            (actions + 2 * step, y, METRIC_BUTTON_WIDTH, COMPACT_HEIGHT),
+            4,
+        );
         row += 1;
     }
     items
@@ -390,6 +419,133 @@ mod layout_tests {
     }
 
     #[test]
+    fn resizable_content_grows_and_stays_inside_the_client() {
+        let cases = [
+            (664, 416, 96),
+            (960, 580, 96),
+            (1820, 970, 96),
+            (1366, 684, 144),
+            (1024, 550, 192),
+        ];
+        for (width, height, dpi) in cases {
+            let layout = PanelLayout::fit(width, height, dpi);
+            for &(page, items) in SECTIONS {
+                for &item in items {
+                    let rect = layout.item(item, page);
+                    assert!(
+                        rect.left >= 0
+                            && rect.top >= 0
+                            && rect.right <= width
+                            && rect.bottom <= height,
+                        "{width}×{height} at {dpi} DPI, label {:?}",
+                        item.text
+                    );
+                    for &(other_page, others) in SECTIONS {
+                        if other_page != page {
+                            continue;
+                        }
+                        for other in others.iter().filter(|other| item.bounds != other.bounds) {
+                            let other = layout.item(*other, page);
+                            assert!(
+                                rect.right <= other.left
+                                    || other.right <= rect.left
+                                    || rect.bottom <= other.top
+                                    || other.bottom <= rect.top,
+                                "{width}×{height} at {dpi} DPI, label {:?}",
+                                item.text
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let compact = PanelLayout::fit(664, 416, 96);
+        let maximized = PanelLayout::fit(1820, 970, 96);
+        assert!(maximized.content_width > compact.content_width);
+        assert!(maximized.content_height > compact.content_height);
+    }
+
+    #[test]
+    fn metric_actions_fit_the_actual_windows_font_with_room_to_spare() {
+        let dc = unsafe { CreateCompatibleDC(null_mut()) };
+        assert!(!dc.is_null());
+        for dpi in [96, 120, 144, 168, 192] {
+            let smaller = PanelLayout::fit(scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
+            let expanded = PanelLayout::fit(scale(1260, dpi), scale(680, dpi), dpi);
+            let font = panel_font(dpi, 13, 600);
+            assert!(!font.is_null());
+            let previous = unsafe { SelectObject(dc, font) };
+            for layout in [smaller, expanded] {
+                for (offset, label) in [(1, "Ocultar"), (2, "Subir"), (3, "Descer"), (1, "Mostrar")]
+                {
+                    let button = layout.item(METRIC_ROWS[offset], Some(Page::Metrics));
+                    let available =
+                        button.right - button.left - 2 * scale(BUTTON_PADDING, layout.dpi);
+                    let text = wide(label);
+                    let mut size = SIZE::default();
+                    assert_ne!(
+                        unsafe {
+                            GetTextExtentPoint32W(
+                                dc,
+                                text.as_ptr(),
+                                text.len() as i32 - 1,
+                                &mut size,
+                            )
+                        },
+                        0
+                    );
+                    assert!(
+                        available >= size.cx,
+                        "{label}: {} pixels for {available} at {dpi} DPI",
+                        size.cx
+                    );
+                }
+            }
+            unsafe {
+                SelectObject(dc, previous);
+                DeleteObject(font);
+            }
+        }
+        unsafe { DeleteDC(dc) };
+    }
+
+    #[test]
+    fn win32_panel_opens_maximized_then_reflows_when_restored() {
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+
+        let panel = Panel::open(Appearance::default(), false, String::new()).expect("native panel");
+        let window = panel.window;
+        assert_ne!(unsafe { IsZoomed(window) }, 0);
+        let mut before = RECT::default();
+        let mut after = RECT::default();
+        unsafe {
+            GetClientRect(window, &mut before);
+            ShowWindow(window, SW_RESTORE);
+            GetClientRect(window, &mut after);
+            assert_eq!(IsZoomed(window), 0);
+            assert!(after.right <= before.right && after.bottom <= before.bottom);
+            let expected = PanelLayout::fit(after.right, after.bottom, window_dpi(window));
+            assert_eq!(panel.state.layout.get(), expected);
+            SendMessageW(window, WM_COMMAND, NAV_METRICS, 0);
+            let control = GetDlgItem(window, (METRIC_BASE + 2) as i32);
+            assert_ne!(IsWindowVisible(control), 0);
+            let mut bounds = RECT::default();
+            GetClientRect(control, &mut bounds);
+            let expected = expected.item(METRIC_ROWS[3], Some(Page::Metrics));
+            assert_eq!(bounds.right, expected.right - expected.left);
+        }
+        maximize(window);
+        if panel.state.tray.get() {
+            hide_to_tray(window, &panel.state);
+            assert_eq!(unsafe { IsWindowVisible(window) }, 0);
+            restore(window, &panel.state);
+            assert_ne!(unsafe { IsZoomed(window) }, 0);
+        }
+    }
+
+    #[test]
     fn controls_fit_without_overlapping_on_each_page() {
         for &(page, items) in SECTIONS {
             let (left, right) = if page.is_some() {
@@ -421,10 +577,100 @@ mod layout_tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PanelLayout {
+    dpi: u32,
+    sidebar: i32,
+    height: i32,
+    content_left: i32,
+    content_width: i32,
+    content_height: i32,
+}
+
+impl PanelLayout {
+    fn fit(width: i32, height: i32, window_dpi: u32) -> Self {
+        // A constrained work area (such as a laptop at high scaling) still fits
+        // the full panel. Otherwise the layout uses the display's actual DPI.
+        let dpi = (window_dpi as i32)
+            .min(width * 96 / WIDTH)
+            .min(height * 96 / HEIGHT)
+            .max(1);
+        let width = width * 96 / dpi;
+        let height = height * 96 / dpi;
+        let growth = width.saturating_sub(WIDTH).max(0);
+        let sidebar = SIDEBAR_WIDTH + (growth / 6).min(60);
+        let gutter = 23 + (growth / 24).min(24);
+        let content_width = (width - sidebar - 2 * gutter).clamp(CONTENT_WIDTH, MAX_CONTENT_WIDTH);
+        Self {
+            dpi: dpi as u32,
+            sidebar,
+            height,
+            content_left: sidebar + (width - sidebar - content_width) / 2,
+            content_width,
+            content_height: height.min(MAX_CONTENT_HEIGHT),
+        }
+    }
+
+    fn content(self, (x, y, width, height): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+        let scale_x = |value: i32| {
+            self.content_left + (value - CONTENT_LEFT) * self.content_width / CONTENT_WIDTH
+        };
+        let scale_y = |value: i32| value * self.content_height / HEIGHT;
+        let left = scale_x(x);
+        let top = scale_y(y);
+        (
+            left,
+            top,
+            scale_x(x + width) - left,
+            scale_y(y + height) - top,
+        )
+    }
+
+    fn item(self, item: Item, page: Option<Page>) -> RECT {
+        if page.is_none() {
+            let (x, y, width, height) = item.bounds;
+            let footer = if y >= 340 { self.height - HEIGHT } else { 0 };
+            return pixels(
+                (x, y + footer, width + self.sidebar - SIDEBAR_WIDTH, height),
+                self.dpi,
+            );
+        }
+
+        let (mut x, y, mut width, height) = self.content(item.bounds);
+        if page == Some(Page::Metrics) && item.id != 0 {
+            let (left, _, body_width, _) = self.content((ACTION_LEFT, 0, 430, 0));
+            let extra = self.content_width - CONTENT_WIDTH;
+            let button = METRIC_BUTTON_WIDTH + (extra / 8).min(50);
+            let gap = METRIC_BUTTON_GAP + (extra / 90).min(6);
+            let start = left + body_width - 3 * button - 2 * gap;
+            if let Some(index) = item.id.checked_sub(METRIC_BASE) {
+                x = start + (index % 3) as i32 * (button + gap);
+                width = button;
+            } else {
+                x = left;
+                width = start - left - 12;
+            }
+        } else if item.is_button() {
+            let right = x + width;
+            width = width.min(item.bounds.2 + 80);
+            if matches!(item.id, CLOSE_PREVIEW | QUIT) {
+                x = right - width;
+            }
+        }
+        pixels((x, y, width, height), self.dpi)
+    }
+
+    fn content_pixels(self, bounds: (i32, i32, i32, i32)) -> RECT {
+        pixels(self.content(bounds), self.dpi)
+    }
+}
+
 struct State {
     taskbar_created: u32,
     icon: HICON,
     logo: Cell<HICON>,
+    layout: Cell<PanelLayout>,
+    maximized_before_tray: Cell<bool>,
     hovered: Cell<HWND>,
     _graphics: Option<GdiPlus>,
     tray: Cell<bool>,
@@ -466,34 +712,79 @@ impl State {
         }
     }
 
-    fn layout(&self, dpi: u32) {
-        let s = |v| scale(v, dpi);
-        let fonts =
-            [(30, 700), (14, 400), (21, 600), (11, 700), (13, 600)].map(|(size, weight)| unsafe {
-                CreateFontW(
-                    -s(size),
-                    0,
-                    0,
-                    0,
-                    weight,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET.into(),
-                    0,
-                    0,
-                    CLEARTYPE_QUALITY.into(),
-                    0,
-                    wide("Segoe UI").as_ptr(),
-                )
-            });
+    fn layout_window(&self, window: HWND) {
+        let mut client = RECT::default();
+        if unsafe { GetClientRect(window, &mut client) } == 0
+            || client.right == 0
+            || client.bottom == 0
+        {
+            return;
+        }
+        let layout = PanelLayout::fit(client.right, client.bottom, window_dpi(window));
+        let previous_layout = self.layout.replace(layout);
+        let update_fonts = previous_layout.dpi != layout.dpi || self.fonts.borrow()[0].is_null();
+        let previous_fonts = update_fonts.then(|| self.update_fonts(layout.dpi));
+        let controls = self.controls.borrow();
+        let place = |control, item, page| {
+            let rect = layout.item(item, page);
+            unsafe {
+                SetWindowPos(
+                    control,
+                    null_mut(),
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        };
+        unsafe {
+            let mut batch = BeginDeferWindowPos(controls.len() as i32);
+            for &(control, item, owner) in controls.iter() {
+                if batch.is_null() {
+                    break;
+                }
+                let rect = layout.item(item, owner);
+                batch = DeferWindowPos(
+                    batch,
+                    control,
+                    null_mut(),
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            if batch.is_null() || EndDeferWindowPos(batch) == 0 {
+                for &(control, item, owner) in controls.iter() {
+                    place(control, item, owner);
+                }
+            }
+        }
+        if let Some(previous) = previous_fonts {
+            let fonts = *self.fonts.borrow();
+            for &(control, item, _) in controls.iter() {
+                unsafe { SendMessageW(control, WM_SETFONT, fonts[item.font] as usize, 1) };
+            }
+            for font in previous.into_iter().filter(|font| !font.is_null()) {
+                unsafe { DeleteObject(font) };
+            }
+        }
+        unsafe { RedrawWindow(window, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN) };
+    }
+
+    fn update_fonts(&self, dpi: u32) -> [HFONT; 5] {
+        let font_styles = [(30, 700), (14, 400), (21, 600), (11, 700), (13, 600)];
+        let fonts = font_styles.map(|(size, weight)| panel_font(dpi, size, weight));
         let logo = unsafe {
             LoadImageW(
                 GetModuleHandleW(null()),
                 1usize as *const u16,
                 IMAGE_ICON,
-                s(LOGO_SIZE),
-                s(LOGO_SIZE),
+                scale(LOGO_SIZE, dpi),
+                scale(LOGO_SIZE, dpi),
                 LR_DEFAULTCOLOR,
             ) as HICON
         };
@@ -501,25 +792,7 @@ impl State {
         if !previous_logo.is_null() {
             unsafe { DestroyIcon(previous_logo) };
         }
-        let previous = self.fonts.replace(fonts);
-        for &(control, item, _) in self.controls.borrow().iter() {
-            let (x, y, width, height) = item.bounds;
-            unsafe {
-                SetWindowPos(
-                    control,
-                    null_mut(),
-                    s(x),
-                    s(y),
-                    s(x + width) - s(x),
-                    s(y + height) - s(y),
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                SendMessageW(control, WM_SETFONT, fonts[item.font] as usize, 1);
-            }
-        }
-        for font in previous.into_iter().filter(|font| !font.is_null()) {
-            unsafe { DeleteObject(font) };
-        }
+        self.fonts.replace(fonts)
     }
 
     fn show_page(&self, window: HWND, page: Page) {
@@ -616,6 +889,56 @@ fn scale(value: i32, dpi: u32) -> i32 {
     (value * dpi as i32 + 48) / 96
 }
 
+fn window_dpi(window: HWND) -> u32 {
+    unsafe { GetDpiForWindow(window).max(96) }
+}
+
+fn panel_font(dpi: u32, size: i32, weight: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -scale(size, dpi),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET.into(),
+            0,
+            0,
+            CLEARTYPE_QUALITY.into(),
+            0,
+            wide("Segoe UI").as_ptr(),
+        )
+    }
+}
+
+fn outer_size(width: i32, height: i32, dpi: u32) -> (i32, i32) {
+    let mut bounds = pixels((0, 0, width, height), dpi);
+    unsafe { AdjustWindowRectExForDpi(&mut bounds, STYLE, 0, 0, dpi) };
+    (bounds.right - bounds.left, bounds.bottom - bounds.top)
+}
+
+fn work_area(window: HWND) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+    (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.rcWork)
+}
+
+fn maximize(window: HWND) {
+    unsafe {
+        ShowWindow(window, SW_SHOWMAXIMIZED);
+        // Launchers can override the first ShowWindow call via STARTUPINFO.
+        if IsZoomed(window) == 0 {
+            ShowWindow(window, SW_SHOWMAXIMIZED);
+        }
+    }
+}
+
 pub struct Panel {
     pub window: HWND,
     state: Box<State>,
@@ -643,6 +966,8 @@ impl Panel {
                     icon
                 },
                 logo: Cell::new(null_mut()),
+                layout: Cell::new(PanelLayout::fit(WIDTH, HEIGHT, 96)),
+                maximized_before_tray: Cell::new(true),
                 hovered: Cell::new(null_mut()),
                 _graphics: GdiPlus::start(),
                 tray: Cell::new(false),
@@ -763,31 +1088,32 @@ impl Panel {
                     .controls
                     .borrow_mut()
                     .push((control, item, owner));
+                let font = panel.state.fonts.borrow()[item.font];
+                if !font.is_null() {
+                    SendMessageW(control, WM_SETFONT, font as usize, 1);
+                }
             }
-            let dpi = GetDpiForWindow(window).max(96);
-            let mut bounds = RECT {
-                left: 0,
-                top: 0,
-                right: scale(WIDTH, dpi),
-                bottom: scale(HEIGHT, dpi),
-            };
-            AdjustWindowRectExForDpi(&mut bounds, STYLE, 0, 0, dpi);
-            SetWindowPos(
-                window,
-                null_mut(),
-                0,
-                0,
-                bounds.right - bounds.left,
-                bounds.bottom - bounds.top,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            panel.state.layout(dpi);
+            let dpi = window_dpi(window);
+            let (mut width, mut height) = outer_size(960, 580, dpi);
+            let mut left = 0;
+            let mut top = 0;
+            let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            if let Some(area) = work_area(window) {
+                width = width.min(area.right - area.left);
+                height = height.min(area.bottom - area.top);
+                left = area.left + (area.right - area.left - width) / 2;
+                top = area.top + (area.bottom - area.top - height) / 2;
+            } else {
+                flags |= SWP_NOMOVE;
+            }
+            SetWindowPos(window, null_mut(), left, top, width, height, flags);
+            panel.state.layout_window(window);
             panel.set_appearance(appearance);
             panel.set_profile(false, false);
             panel.refresh_startup();
             let in_tray = panel.state.add_to_tray(window);
             if !start_hidden || !in_tray {
-                ShowWindow(window, SW_SHOWNORMAL);
+                maximize(window);
             }
             Ok(panel)
         }
@@ -1119,7 +1445,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
             }
             TRAY_EVENT => {
                 match l as u32 {
-                    WM_LBUTTONUP => restore(window),
+                    WM_LBUTTONUP => restore(window, state),
                     WM_RBUTTONUP => tray_menu(window, state),
                     _ => {}
                 }
@@ -1128,34 +1454,44 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
             WM_PAINT => {
                 let mut paint: PAINTSTRUCT = zeroed();
                 let dc = BeginPaint(window, &mut paint);
-                let canvas = Canvas {
-                    dc,
-                    dpi: GetDpiForWindow(window).max(96) as i32,
-                    fonts: None,
+                let layout = state.layout.get();
+                let dpi = layout.dpi;
+                let s = |value| scale(value, dpi);
+                let mut client = RECT::default();
+                GetClientRect(window, &mut client);
+                FillRect(dc, &client, state.background);
+                let edge = s(layout.sidebar);
+                let sidebar = RECT {
+                    right: edge,
+                    ..client
                 };
-                canvas.fill(0, 0, WIDTH, HEIGHT, BACK);
-                canvas.fill(0, 0, SIDEBAR_WIDTH, HEIGHT, SIDEBAR);
-                canvas.fill(SIDEBAR_WIDTH - 1, 0, 1, HEIGHT, rgb(30, 39, 50));
-                let s = |v| scale(v, canvas.dpi as u32);
-                let dpi = canvas.dpi as u32;
+                FillRect(dc, &sidebar, state.sidebar);
+                let separator = RECT {
+                    left: edge - s(1),
+                    right: edge,
+                    ..client
+                };
+                SetDCBrushColor(dc, rgb(30, 39, 50));
+                FillRect(dc, &separator, GetStockObject(DC_BRUSH));
+                let page = state.page.get();
+                let preview = match page {
+                    Page::Appearance => Some((413, 119, 207, 152)),
+                    Page::Preview => Some((188, 115, 438, 257)),
+                    _ => None,
+                };
                 {
                     let shapes = Paint::new(dc);
-                    for &bounds in state.page.get().cards() {
+                    for &bounds in page.cards() {
                         shapes.rounded(
-                            pixels(bounds, dpi),
+                            layout.content_pixels(bounds),
                             s(CARD_RADIUS),
                             CARD,
                             Some((BORDER, s(1))),
                         );
                     }
-                    let preview = match state.page.get() {
-                        Page::Appearance => Some((413, 119, 207, 152)),
-                        Page::Preview => Some((188, 115, 438, 257)),
-                        _ => None,
-                    };
                     if let Some(bounds) = preview {
                         shapes.rounded(
-                            pixels(bounds, dpi),
+                            layout.content_pixels(bounds),
                             s(BUTTON_RADIUS),
                             SIDEBAR,
                             Some((BORDER, s(1))),
@@ -1163,28 +1499,10 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     }
                 }
                 draw_brand(dc, state, dpi);
-                if state.page.get() == Page::Appearance {
-                    draw_preview(
-                        dc,
-                        RECT {
-                            left: s(421),
-                            top: s(127),
-                            right: s(612),
-                            bottom: s(263),
-                        },
-                        state.appearance.get(),
-                    );
-                } else if state.page.get() == Page::Preview {
-                    draw_preview(
-                        dc,
-                        RECT {
-                            left: s(197),
-                            top: s(124),
-                            right: s(617),
-                            bottom: s(363),
-                        },
-                        state.appearance.get(),
-                    );
+                if let Some(bounds) = preview {
+                    let mut inner = layout.content_pixels(bounds);
+                    InflateRect(&mut inner, -s(9), -s(9));
+                    draw_preview(dc, inner, state.appearance.get());
                 }
                 EndPaint(window, &paint);
                 0
@@ -1234,9 +1552,30 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                                 .is_some_and(|menu| menu.draw(item)),
                         );
                     }
-                    draw_button(window, item, state);
+                    draw_button(item, state);
                 }
                 1
+            }
+            WM_GETMINMAXINFO => {
+                let result = DefWindowProcW(window, msg, w, l);
+                if let Some(info) = (l as *mut MINMAXINFO).as_mut() {
+                    let (width, height) = outer_size(WIDTH, HEIGHT, window_dpi(window));
+                    let (width, height) = work_area(window).map_or((width, height), |area| {
+                        (
+                            width.min(area.right - area.left),
+                            height.min(area.bottom - area.top),
+                        )
+                    });
+                    info.ptMinTrackSize = POINT {
+                        x: width,
+                        y: height,
+                    };
+                }
+                result
+            }
+            WM_SIZE if w != SIZE_MINIMIZED as usize => {
+                state.layout_window(window);
+                0
             }
             WM_DPICHANGED => {
                 if let Some(rect) = (l as *const RECT).as_ref() {
@@ -1249,13 +1588,13 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                         rect.bottom - rect.top,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
-                    state.layout((w & 0xffff) as u32);
+                    state.layout_window(window);
                 }
                 0
             }
             _ if msg == state.taskbar_created && msg != 0 => {
                 if !state.add_to_tray(window) {
-                    restore(window);
+                    restore(window, state);
                 }
                 0
             }
@@ -1386,8 +1725,8 @@ unsafe extern "system" fn button_proc(
     }
 }
 
-fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, state: &State) {
-    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
+    let dpi = state.layout.get().dpi;
     let s = |value| scale(value, dpi);
     let rect = item.rcItem;
     let id = item.CtlID as usize;
@@ -1502,8 +1841,8 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, state: &State) {
         SetBkMode(item.hDC, TRANSPARENT as i32);
         SetTextColor(item.hDC, ink);
         let mut text_rect = rect;
-        text_rect.left += s(if in_sidebar { 17 } else { 10 });
-        text_rect.right -= s(if opens_menu { 30 } else { 10 });
+        text_rect.left += s(if in_sidebar { 17 } else { BUTTON_PADDING });
+        text_rect.right -= s(if opens_menu { 30 } else { BUTTON_PADDING });
         if opens_menu {
             let mut arrow = RECT {
                 left: rect.right - s(25),
@@ -1791,15 +2130,24 @@ fn track_menu(window: HWND, state: &State, menu: Popup, x: i32, y: i32, flags: u
 
 fn hide_to_tray(window: HWND, state: &State) {
     if state.tray.get() || state.add_to_tray(window) {
+        state
+            .maximized_before_tray
+            .set(unsafe { IsZoomed(window) } != 0);
         unsafe { ShowWindow(window, SW_HIDE) };
     } else {
-        message("O Windows não disponibilizou a área de notificação. A janela continuará aberta.");
+        message("Não foi possível recolher o Pulso para a bandeja.");
     }
 }
 
-fn restore(window: HWND) {
+fn restore(window: HWND, state: &State) {
     unsafe {
-        ShowWindow(window, SW_RESTORE);
+        if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+            if state.maximized_before_tray.get() {
+                maximize(window);
+            } else {
+                ShowWindow(window, SW_RESTORE);
+            }
+        }
         SetForegroundWindow(window);
     }
 }
@@ -1819,7 +2167,7 @@ fn tray_menu(window: HWND, state: &State) {
         let action = track_menu(window, state, menu, point.x, point.y, TPM_RIGHTBUTTON);
         PostMessageW(window, WM_NULL, 0, 0);
         match action {
-            OPEN => restore(window),
+            OPEN => restore(window, state),
             id @ (TOGGLE | QUIT) => {
                 PostMessageW(window, ACTION, id, 0);
             }

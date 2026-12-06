@@ -1,6 +1,6 @@
 [package]
 name = "pulso"
-version = "0.12.1"
+version = "0.12.2"
 build = "src/build.rs"
 edition = "2024"
 description = "Overlay de desempenho para jogos no Windows"

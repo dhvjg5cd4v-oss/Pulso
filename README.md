@@ -10,7 +10,7 @@ O instalador e o ZIP portátil já incluem o PresentMon e a biblioteca do LibreH
 
 ## Usar
 
-1. Abra **Pulso** pelo menu Iniciar ou execute `Pulso.exe`.
+1. Abra **Pulso** pelo menu Iniciar ou execute `Pulso.exe`. O painel abre maximizado. Você pode restaurar e redimensionar a janela pela barra de título.
 2. Abra o jogo em **tela cheia sem bordas** ou em **janela**.
 3. Em **Visão geral**, clique em **Escolher janela**, selecione a janela do jogo e volte para ela. Você também pode pressionar **Ctrl + Shift + F8** com o jogo em foco.
 
