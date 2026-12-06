@@ -15,7 +15,7 @@ const BACKGROUND: COLORREF = rgb(15, 20, 28);
 const HOVER: COLORREF = rgb(35, 48, 62);
 const ACTIVE: COLORREF = rgb(26, 40, 46);
 const TEXT: COLORREF = rgb(239, 246, 250);
-const MUTED: COLORREF = rgb(171, 190, 209);
+const MUTED: COLORREF = rgb(207, 219, 231);
 const LINE: COLORREF = rgb(51, 67, 86);
 
 enum Kind {
@@ -51,8 +51,8 @@ impl Popup {
             accent: appearance.accent(),
             dpi,
             brush: unsafe { CreateSolidBrush(BACKGROUND) },
-            body: menu_font(appearance.family(), 14, 600, dpi),
-            caption: menu_font(appearance.family(), 11, 600, dpi),
+            body: menu_font(appearance.family(), 15, 600, dpi),
+            caption: menu_font(appearance.family(), 13, 600, dpi),
         };
         popup.root = popup.create_menu();
         (!popup.root.is_null()).then_some(popup)

@@ -62,10 +62,43 @@ impl OverlaySettings {
             &format!("{}monitor={}\n", self.appearance.encode(), self.monitor),
         )
     }
+
+    #[cfg(windows)]
+    pub fn migrate_monitor(&mut self, id: &str) -> io::Result<()> {
+        let file = "aparencia.ini";
+        let location = path(file).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let mut content = match fs::read_to_string(location) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
+        if let Some((start, line)) = content
+            .match_indices("monitor=")
+            .find(|(index, _)| *index == 0 || content.as_bytes()[index - 1] == b'\n')
+        {
+            let start = start + line.len();
+            let end = content[start..]
+                .find(['\r', '\n'])
+                .map_or(content.len(), |length| start + length);
+            if content[start..end] != self.monitor {
+                return Ok(());
+            }
+            content.replace_range(start..end, id);
+        } else {
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(&format!("monitor={id}\n"));
+        }
+        write(file, &content)?;
+        self.monitor = id.to_owned();
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
 enum Profile {
+    Known,
     LegacyCorner(usize),
     Custom(OverlaySettings),
 }
@@ -130,6 +163,7 @@ impl Profiles {
                 .filter(|game| !game.is_empty())
                 .ok_or_else(invalid)?;
             let profile = match row.get(1) {
+                Some("known") if row.get(2) == Some("") && row.get(3) == Some("") => Profile::Known,
                 Some("position") => row.get(2).and_then(Self::legacy).ok_or_else(invalid)?,
                 Some("profile") => Profile::Custom(OverlaySettings {
                     monitor: row.get(2).ok_or_else(invalid)?.to_owned(),
@@ -155,14 +189,76 @@ impl Profiles {
                 profile.appearance.corner = *corner;
                 profile
             }
-            None => defaults.clone(),
+            Some(Profile::Known) | None => defaults.clone(),
         }
     }
 
-    pub fn contains(&self, game: &str) -> bool {
+    pub fn has_custom(&self, game: &str) -> bool {
+        self.0
+            .as_ref()
+            .and_then(|profiles| profiles.get(game))
+            .is_some_and(|profile| !matches!(profile, Profile::Known))
+    }
+
+    pub fn known(&self, game: &str) -> bool {
         self.0
             .as_ref()
             .is_some_and(|profiles| profiles.contains_key(game))
+    }
+
+    pub fn remember(&mut self, game: &str) -> io::Result<()> {
+        if self.known(game) {
+            return Ok(());
+        }
+        let mut updated = Self::read_current()?;
+        if !updated.contains_key(game) {
+            let profile = Self::relocated_profile(&updated, game, |path| {
+                std::path::Path::new(path).try_exists()
+            })
+            .unwrap_or(Profile::Known);
+            updated.insert(game.to_owned(), profile);
+            write(Self::FILE, &Self::encode(&updated)?)?;
+        }
+        self.0 = Some(updated);
+        Ok(())
+    }
+
+    fn relocated_profile(
+        profiles: &BTreeMap<String, Profile>,
+        game: &str,
+        exists: impl FnOnce(&str) -> io::Result<bool>,
+    ) -> Option<Profile> {
+        fn filename(path: &str) -> &str {
+            path.rsplit(['\\', '/']).next().unwrap_or("")
+        }
+        let name = filename(game);
+        let mut matches = profiles.iter().filter(|(path, _)| filename(path) == name);
+        let (previous, profile) = matches.next()?;
+        if matches.next().is_some() || matches!(profile, Profile::Known) {
+            return None;
+        }
+        matches!(exists(previous), Ok(false)).then(|| profile.clone())
+    }
+
+    #[cfg(windows)]
+    pub fn migrate_monitors(&mut self, upgrade: impl Fn(&str) -> Option<String>) -> io::Result<()> {
+        let Some(mut updated) = self.0.clone() else {
+            return Ok(());
+        };
+        let mut changed = false;
+        for profile in updated.values_mut() {
+            if let Profile::Custom(profile) = profile
+                && let Some(id) = upgrade(&profile.monitor)
+            {
+                profile.monitor = id;
+                changed = true;
+            }
+        }
+        if changed {
+            write(Self::FILE, &Self::encode(&updated)?)?;
+        }
+        self.0 = Some(updated);
+        Ok(())
     }
 
     pub fn set(&mut self, game: &str, profile: Option<&OverlaySettings>) -> io::Result<()> {
@@ -172,7 +268,7 @@ impl Profiles {
         if let Some(profile) = profile {
             updated.insert(game.to_owned(), Profile::Custom(profile.clone()));
         } else {
-            updated.remove(game);
+            updated.insert(game.to_owned(), Profile::Known);
         }
         write(Self::FILE, &Self::encode(&updated)?)?;
         self.0 = Some(updated);
@@ -185,6 +281,7 @@ impl Profiles {
             .from_writer(Vec::new());
         for (game, profile) in profiles {
             match profile {
+                Profile::Known => writer.write_record([game.as_str(), "known", "", ""])?,
                 Profile::LegacyCorner(corner) => {
                     writer.write_record([game.as_str(), "position", &corner.to_string(), ""])?
                 }
@@ -239,6 +336,7 @@ mod tests {
         let settings = BTreeMap::from([
             ("legacy".into(), Profile::LegacyCorner(4)),
             ("game".into(), Profile::Custom(custom.clone())),
+            ("known".into(), Profile::Known),
         ]);
         let mut loaded = Profiles(Some(
             Profiles::decode(&Profiles::encode(&settings).unwrap()).unwrap(),
@@ -249,9 +347,34 @@ mod tests {
         let legacy = loaded.effective(Some("legacy"), &defaults);
         assert_eq!(legacy.appearance.corner, 4);
         assert_eq!(legacy.appearance.theme, 2);
+        assert!(loaded.known("known"));
+        assert!(!loaded.has_custom("known"));
+        assert_eq!(
+            loaded.effective(Some("known"), &defaults).monitor,
+            defaults.monitor
+        );
         assert_eq!(
             loaded.effective(None, &defaults).appearance,
             defaults.appearance
         );
+    }
+
+    #[test]
+    fn only_a_unique_missing_executable_can_supply_a_relocated_profile() {
+        let new = r"d:\new\game.exe";
+        let mut profiles = BTreeMap::from([(r"c:\old\game.exe".into(), Profile::LegacyCorner(2))]);
+        assert!(matches!(
+            Profiles::relocated_profile(&profiles, new, |_| Ok(false)),
+            Some(Profile::LegacyCorner(2))
+        ));
+        assert!(Profiles::relocated_profile(&profiles, new, |_| Ok(true)).is_none());
+        assert!(
+            Profiles::relocated_profile(&profiles, new, |_| Err(
+                io::ErrorKind::PermissionDenied.into()
+            ))
+            .is_none()
+        );
+        profiles.insert(r"e:\other\game.exe".into(), Profile::Known);
+        assert!(Profiles::relocated_profile(&profiles, new, |_| Ok(false)).is_none());
     }
 }

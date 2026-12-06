@@ -4,7 +4,7 @@ use crate::displays::{self, Display};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
 use crate::metrics::{METRICS, Metrics};
-use crate::overlay::{BACK, CARD, MUTED, WHITE, draw_preview, message, rgb, wide};
+use crate::overlay::{BACK, CARD, WHITE, draw_preview, message, rgb, wide};
 use crate::ui_paint::{GdiPlus, Paint};
 use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
@@ -52,6 +52,7 @@ const OPACITY_BASE: usize = 340;
 pub const CORNER_BASE: usize = 350;
 const LOW: usize = 360;
 pub const STARTUP: usize = 361;
+pub const AUTO_CAPTURE: usize = 362;
 const LAYOUT_BASE: usize = 370;
 pub const GPU_BASE: usize = 400;
 const GPU_MENU: usize = 114;
@@ -89,6 +90,9 @@ const WIDTH: i32 = 664;
 const HEIGHT: i32 = 416;
 const SIDEBAR_WIDTH: i32 = 152;
 const SIDEBAR: COLORREF = rgb(13, 17, 23);
+const PANEL_TEXT: COLORREF = rgb(210, 221, 232);
+const DISABLED_TEXT: COLORREF = rgb(156, 172, 190);
+const PANEL_FONTS: [(i32, i32); 5] = [(30, 700), (16, 500), (21, 600), (13, 700), (14, 600)];
 const ACTION_LEFT: i32 = 192;
 const ACTION_RIGHT: i32 = 413;
 const ACTION_WIDTH: i32 = 209;
@@ -142,7 +146,7 @@ impl Page {
             Self::Metrics => &[(174, 75, 466, 315)],
             Self::Benchmark => &[(174, 75, 466, 142), (174, 232, 466, 156)],
             Self::Shortcuts => &[(174, 75, 466, 297)],
-            Self::System => &[(174, 75, 466, 131), (174, 222, 466, 106)],
+            Self::System => &[(174, 75, 466, 131), (174, 222, 466, 138)],
         }
     }
 }
@@ -194,7 +198,7 @@ const SHELL_ITEMS: &[Item] = &[
     Item::new(
         0,
         concat!("v", env!("CARGO_PKG_VERSION")),
-        (25, 383, 112, 18),
+        (25, 383, 112, 23),
         1,
     ),
 ];
@@ -328,7 +332,7 @@ const SHORTCUT_ITEMS: &[Item] = &[
     ),
     Item::new(
         0,
-        "Mostrar ou ocultar o overlay",
+        "Mostrar ou ocultar overlay",
         (192, 145, ACTION_WIDTH, 22),
         1,
     ),
@@ -370,7 +374,8 @@ const SYSTEM_ITEMS: &[Item] = &[
     Item::new(0, "APLICATIVO", (ACTION_LEFT, 237, 430, 20), 3),
     Item::action(STARTUP, "", ACTION_LEFT, 269),
     Item::action(UPDATE, "Buscar atualizações", ACTION_RIGHT, 269),
-    Item::action(QUIT, "Encerrar Pulso", ACTION_RIGHT, 344),
+    Item::action(AUTO_CAPTURE, "", ACTION_LEFT, 311),
+    Item::action(QUIT, "Encerrar Pulso", ACTION_RIGHT, 371),
 ];
 
 const SECTIONS: &[(Option<Page>, &[Item])] = &[
@@ -470,13 +475,30 @@ mod layout_tests {
     }
 
     #[test]
-    fn metric_actions_fit_the_actual_windows_font_with_room_to_spare() {
+    fn menu_labels_fit_the_actual_windows_fonts() {
+        fn assert_width(dc: HDC, label: &str, available: i32, dpi: u32) {
+            let text = wide(label);
+            let mut size = SIZE::default();
+            assert_ne!(
+                unsafe {
+                    GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut size)
+                },
+                0
+            );
+            assert!(
+                available >= size.cx,
+                "{label}: {} pixels for {available} at {dpi} DPI",
+                size.cx
+            );
+        }
+
         let dc = unsafe { CreateCompatibleDC(null_mut()) };
         assert!(!dc.is_null());
         for dpi in [96, 120, 144, 168, 192] {
             let smaller = PanelLayout::fit(scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
             let expanded = PanelLayout::fit(scale(1260, dpi), scale(680, dpi), dpi);
-            let font = panel_font(dpi, 13, 600);
+            let (size, weight) = PANEL_FONTS[4];
+            let font = panel_font(dpi, size, weight);
             assert!(!font.is_null());
             let previous = unsafe { SelectObject(dc, font) };
             for layout in [smaller, expanded] {
@@ -485,24 +507,36 @@ mod layout_tests {
                     let button = layout.item(METRIC_ROWS[offset], Some(Page::Metrics));
                     let available =
                         button.right - button.left - 2 * scale(BUTTON_PADDING, layout.dpi);
-                    let text = wide(label);
-                    let mut size = SIZE::default();
-                    assert_ne!(
-                        unsafe {
-                            GetTextExtentPoint32W(
-                                dc,
-                                text.as_ptr(),
-                                text.len() as i32 - 1,
-                                &mut size,
-                            )
-                        },
-                        0
-                    );
-                    assert!(
-                        available >= size.cx,
-                        "{label}: {} pixels for {available} at {dpi} DPI",
-                        size.cx
-                    );
+                    assert_width(dc, label, available, dpi);
+                }
+            }
+            for label in ["Iniciar com o Windows · não", "Captura automática · não"] {
+                assert_width(
+                    dc,
+                    label,
+                    scale(ACTION_WIDTH - 2 * BUTTON_PADDING, dpi),
+                    dpi,
+                );
+            }
+            unsafe {
+                SelectObject(dc, previous);
+                DeleteObject(font);
+            }
+            let (size, weight) = PANEL_FONTS[1];
+            let font = panel_font(dpi, size, weight);
+            assert!(!font.is_null());
+            let previous = unsafe { SelectObject(dc, font) };
+            for layout in [smaller, expanded] {
+                for (row, metric) in METRICS.into_iter().enumerate() {
+                    let rect = layout.item(METRIC_ROWS[row * 4], Some(Page::Metrics));
+                    assert_width(dc, metric.label(), rect.right - rect.left, dpi);
+                }
+                for &item in SHORTCUT_ITEMS
+                    .iter()
+                    .filter(|item| item.font == 1 && !item.text.is_empty())
+                {
+                    let rect = layout.item(item, Some(Page::Shortcuts));
+                    assert_width(dc, item.text, rect.right - rect.left, dpi);
                 }
             }
             unsafe {
@@ -874,8 +908,7 @@ impl State {
     }
 
     fn update_fonts(&self, dpi: u32) -> [HFONT; 5] {
-        let font_styles = [(30, 700), (14, 400), (21, 600), (11, 700), (13, 600)];
-        let fonts = font_styles.map(|(size, weight)| panel_font(dpi, size, weight));
+        let fonts = PANEL_FONTS.map(|(size, weight)| panel_font(dpi, size, weight));
         let logo = unsafe {
             LoadImageW(
                 GetModuleHandleW(null()),
@@ -1331,6 +1364,17 @@ impl Panel {
         );
     }
 
+    pub fn set_auto_capture(&self, enabled: bool) {
+        self.update_text(
+            AUTO_CAPTURE,
+            if enabled {
+                "Captura automática · sim"
+            } else {
+                "Captura automática · não"
+            },
+        );
+    }
+
     pub fn set_profile(&self, game: bool, custom: bool) {
         self.update_text(
             PROFILE_SCOPE,
@@ -1581,6 +1625,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                             | UPDATE
                             | RESET_SHORTCUTS
                             | STARTUP
+                            | AUTO_CAPTURE
                             | LOW
                             | RESTORE_PROFILE
                             | BENCHMARK
@@ -1663,7 +1708,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let ink = match item.map(|item| item.font) {
                     Some(0 | 2 | 4) => WHITE,
                     Some(3) => state.appearance.get().accent(),
-                    _ => MUTED,
+                    _ => PANEL_TEXT,
                 };
                 SetTextColor(dc, ink);
                 let background = state.background_for(item);
@@ -1951,13 +1996,13 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
         None
     };
     let ink = if disabled {
-        rgb(125, 142, 158)
+        DISABLED_TEXT
     } else if primary {
         BACK
     } else if active {
         accent
     } else if (in_sidebar || quiet) && !hovered && !focused {
-        MUTED
+        PANEL_TEXT
     } else {
         WHITE
     };
@@ -2014,7 +2059,7 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
                 ..rect
             };
             let mark = wide("⌄");
-            SetTextColor(item.hDC, MUTED);
+            SetTextColor(item.hDC, PANEL_TEXT);
             DrawTextW(
                 item.hDC,
                 mark.as_ptr(),
@@ -2233,7 +2278,7 @@ fn monitor_menu(window: HWND, state: &State) {
     };
     let displays = displays::active();
     let preferred = state.monitor_id.borrow().clone();
-    let available = displays.iter().any(|display| display.id == preferred);
+    let available = displays.iter().any(|display| display.matches(&preferred));
     menu.heading("MONITOR DO OVERLAY", 320);
     menu.option(
         1,
@@ -2254,7 +2299,7 @@ fn monitor_menu(window: HWND, state: &State) {
             &display.title(),
             &detail,
             320,
-            display.id == preferred,
+            display.matches(&preferred),
         );
     }
     if !preferred.is_empty() && !available {

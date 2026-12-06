@@ -326,6 +326,13 @@ pub fn run() -> Result<(), String> {
     let presentmon = root.join("dependencias/PresentMon.exe");
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut defaults = OverlaySettings::load();
+    let mut profiles = Profiles::load();
+    let displays = displays::active();
+    let upgrade = |id: &str| displays::upgrade_legacy_id(&displays, id);
+    if let Some(id) = upgrade(&defaults.monitor) {
+        let _ = defaults.migrate_monitor(id);
+    }
+    let _ = profiles.migrate_monitors(|id| upgrade(id).map(str::to_owned));
     let mut settings = defaults.clone();
     let installed_ram = sensors::installed_ram_gib();
     let view = RefCell::new(View {
@@ -337,10 +344,14 @@ pub fn run() -> Result<(), String> {
     });
     let window = create_window(&view)?;
     let _window_guard = WindowGuard(window);
-    let mut monitor = displays::preferred(&settings.monitor);
+    let mut monitor = displays
+        .into_iter()
+        .find(|display| display.matches(&settings.monitor));
     let mut panel = Panel::open(settings.appearance, start_hidden, settings.monitor.clone())?;
     panel.set_monitor_label(monitor.as_ref());
-    let mut profiles = Profiles::load();
+    let mut auto_capture = preferences::read("auto-capture.txt").trim() == "1";
+    let mut last_autofocus = None;
+    panel.set_auto_capture(auto_capture);
     let mut current_game = None::<String>;
     let mut benchmarks = Benchmarks::load();
     panel.set_benchmark_limit(benchmarks.minutes);
@@ -529,6 +540,21 @@ pub fn run() -> Result<(), String> {
                     }
                     panel.refresh_startup();
                 }
+                panel::ACTION if event.wParam == panel::AUTO_CAPTURE => {
+                    match preferences::write(
+                        "auto-capture.txt",
+                        if auto_capture { "0" } else { "1" },
+                    ) {
+                        Ok(()) => {
+                            auto_capture = !auto_capture;
+                            last_autofocus = None;
+                            panel.set_auto_capture(auto_capture);
+                        }
+                        Err(error) => message(&format!(
+                            "Não foi possível salvar a captura automática. {error}"
+                        )),
+                    }
+                }
                 DISPLAYS_CHANGED => {
                     monitor = displays::preferred(&settings.monitor);
                     panel.set_monitor_label(monitor.as_ref());
@@ -556,7 +582,7 @@ pub fn run() -> Result<(), String> {
                         current_game.is_some(),
                         current_game
                             .as_deref()
-                            .is_some_and(|game| profiles.contains(game)),
+                            .is_some_and(|game| profiles.has_custom(game)),
                     );
                 }
                 panel::ACTION if event.wParam == panel::RESTORE_PROFILE => {
@@ -673,30 +699,65 @@ pub fn run() -> Result<(), String> {
             }
             let focused = foreground();
             let focused_pid = focused.map(|(_, pid)| pid);
+            let current_pid = capture.as_ref().map(|capture| capture.pid);
+            let auto_focused = if auto_capture
+                && !demo
+                && enabled
+                && benchmarks.started.is_none()
+                && focused_pid != last_autofocus
+            {
+                last_autofocus = focused_pid;
+                focused_pid.filter(|pid| Some(*pid) != current_pid)
+            } else {
+                None
+            };
             let requested = if let Some(pid) = selected_pid {
                 if presentmon.is_file() {
                     let target = ProcessIdentity::read(pid);
-                    league.select(pid, target.league());
                     enabled = true;
-                    Some(target)
+                    Some((target, true))
                 } else {
                     message("Clique em Preparar no painel para instalar o PresentMon.");
                     None
                 }
-            } else {
+            } else if benchmarks.started.is_none() {
                 league
-                    .check(focused_pid, capture.as_ref().map(|capture| capture.pid))
+                    .check(focused_pid, current_pid)
                     .map(ProcessIdentity::read)
                     .filter(|target| target.league() == LeagueProcess::Match)
+                    .map(|target| (target, true))
+                    .or_else(|| {
+                        let pid = auto_focused?;
+                        let path = process_path(pid)?;
+                        if !profiles.known(&path.to_lowercase()) || !presentmon.is_file() {
+                            return None;
+                        }
+                        let name = path.rsplit('\\').next()?.to_owned();
+                        Some((
+                            ProcessIdentity {
+                                pid,
+                                name,
+                                path: Some(path),
+                            },
+                            false,
+                        ))
+                    })
+            } else {
+                None
             };
-            if let Some(target) = requested {
+            if let Some((target, remember)) = requested {
+                let game_type = target.league();
+                league.select(target.pid, game_type);
                 benchmarks.stop(capture.as_ref());
                 drop(capture.take());
                 drop(hardware.take());
-                if target.league() != LeagueProcess::Client {
+                if game_type != LeagueProcess::Client {
                     let pid = target.pid;
                     match Capture::start(&presentmon, target) {
                         Ok(new_capture) => {
+                            if remember && let Some(profile) = new_capture.profile.as_deref() {
+                                let _ = profiles.remember(profile);
+                            }
                             capture = Some(new_capture);
                             hardware = SensorProcess::start(&root, pid, &gpu_id);
                         }
@@ -723,7 +784,7 @@ pub fn run() -> Result<(), String> {
                 monitor = apply_settings(window, &view, &panel, &settings);
                 panel.set_profile(
                     game.is_some(),
-                    game.is_some_and(|game| profiles.contains(game)),
+                    game.is_some_and(|game| profiles.has_custom(game)),
                 );
             }
             let appearance = settings.appearance;
@@ -1353,7 +1414,6 @@ pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 pub(crate) const BACK: COLORREF = rgb(18, 22, 29);
 pub(crate) const CARD: COLORREF = rgb(27, 34, 44);
 pub(crate) const WHITE: COLORREF = rgb(239, 246, 250);
-pub(crate) const MUTED: COLORREF = rgb(168, 184, 199);
 
 #[derive(Default)]
 struct Surface {

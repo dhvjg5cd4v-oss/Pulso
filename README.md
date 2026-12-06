@@ -1,4 +1,4 @@
-# Pulso 0.13
+# Pulso 0.14
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -33,6 +33,8 @@ Os menus de Aparência, GPU, Monitor e da área de notificação têm tema escur
 - Em **Métricas**, use **Mostrar**, **Ocultar**, **Subir** e **Descer** para montar o overlay. As temperaturas de CPU e GPU ficam disponíveis nessa lista e aparecem em °C quando há leitura do sensor.
 - Em **Aparência**, a prévia usa dados simulados e atualiza com as escolhas de layout, cor, fonte, escala e opacidade. **Ampliar prévia** mostra a mesma composição em uma área maior.
 - Com um jogo selecionado e a captura ativa, mudanças no monitor, layout, posição, tema, escala, opacidade e métricas são salvas no perfil do executável. Jogos ainda sem perfil usam o padrão. **Aparência → Usar padrão neste jogo** restaura os ajustes globais para o jogo ativo. Edite os ajustes sem um jogo ativo para definir o padrão.
+- **Sistema → Captura automática** acompanha, ao receber foco, os jogos que você já selecionou e cujo caminho completo o Windows conseguiu identificar. A opção vem desativada e só alterna a captura fora de benchmarks. Se um jogo mudar de pasta, selecione-o manualmente uma vez. O Pulso recupera as personalizações quando encontra um único perfil com o mesmo nome de executável e o caminho anterior já não existe.
+- A escolha de monitor acompanha o identificador do dispositivo fornecido pelo Windows, inclusive se o número da tela mudar. Preferências antigas são convertidas para a tela conectada que corresponde ao número salvo. Se o dispositivo salvo ficar indisponível, o overlay volta para a janela do jogo.
 - Em **Aparência → Posição**, escolha um canto ou centralize o overlay no topo ou no rodapé. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.
 - **Aparência → 1% low** adiciona uma leitura opcional calculada pela média dos tempos dos 1% de frames mais lentos dos últimos 30 segundos. O cálculo usa até 30 segundos de histórico. A leitura começa após pelo menos 5 segundos e 500 amostras, ou quando praticamente toda a janela está preenchida e há pelo menos 120 amostras.
 
