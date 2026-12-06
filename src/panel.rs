@@ -537,11 +537,76 @@ mod layout_tests {
             assert_eq!(bounds.right, expected.right - expected.left);
         }
         maximize(window);
+        check_composited_page_switches(&panel);
         if panel.state.tray.get() {
             hide_to_tray(window, &panel.state);
             assert_eq!(unsafe { IsWindowVisible(window) }, 0);
             restore(window, &panel.state);
             assert_ne!(unsafe { IsZoomed(window) }, 0);
+        }
+    }
+
+    fn check_composited_page_switches(panel: &Panel) {
+        let window = panel.window;
+        unsafe {
+            assert_ne!(
+                GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_COMPOSITED,
+                0
+            );
+            for _ in 0..3 {
+                for page in [
+                    NAV_OVERVIEW,
+                    NAV_APPEARANCE,
+                    NAV_SHORTCUTS,
+                    NAV_BENCHMARK,
+                    NAV_SYSTEM,
+                    NAV_METRICS,
+                ] {
+                    SendMessageW(window, WM_COMMAND, page, 0);
+                    let active = Page::for_navigation(page);
+                    for &(control, item, owner) in panel.state.controls.borrow().iter() {
+                        let visible = owner.is_none() || (owner == active && item.id != PREPARE);
+                        assert_eq!(
+                            IsWindowVisible(control) != 0,
+                            visible,
+                            "control {}",
+                            item.id
+                        );
+                    }
+                }
+            }
+
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: 4,
+                    biHeight: -4,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            assert!(!bitmap.is_null());
+            let previous = SelectObject(dc, bitmap);
+            // Exercise the erasure of both a label and an owner-drawn button
+            // using the same native messages that can expose a light background.
+            let mut colors = [0; 2];
+            for (color, id) in colors.iter_mut().zip([METRIC_LABEL, METRIC_BASE]) {
+                let child = GetDlgItem(window, id as i32);
+                SetPixelV(dc, 1, 1, rgb(255, 255, 255));
+                SendMessageW(child, WM_ERASEBKGND, dc as usize, 0);
+                *color = GetPixel(dc, 1, 1);
+            }
+            SelectObject(dc, previous);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            assert_eq!(colors, [CARD, CARD]);
         }
     }
 
@@ -796,21 +861,48 @@ impl State {
     }
 
     fn show_page(&self, window: HWND, page: Page) {
-        if self.page.replace(page) == page {
+        let previous = self.page.replace(page);
+        if previous == page {
             return;
         }
-        for &(control, item, owner) in self.controls.borrow().iter() {
-            if let Some(owner) = owner {
-                let show = page == owner && (item.id != PREPARE || self.prepare.get());
-                unsafe { ShowWindow(control, if show { SW_SHOWNA } else { SW_HIDE }) };
+
+        let controls = self.controls.borrow();
+        let affected = controls.iter().filter_map(|&(control, item, owner)| {
+            let owner = owner.filter(|&owner| owner == previous || owner == page)?;
+            let show = owner == page && (item.id != PREPARE || self.prepare.get());
+            if show == (unsafe { GetWindowLongW(control, GWL_STYLE) } as u32 & WS_VISIBLE != 0) {
+                return None;
+            }
+            let flags = SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_NOREDRAW
+                | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            Some((control, flags))
+        });
+        unsafe {
+            let mut batch = BeginDeferWindowPos(controls.len() as i32);
+            for (control, flags) in affected.clone() {
+                if batch.is_null() {
+                    break;
+                }
+                batch = DeferWindowPos(batch, control, null_mut(), 0, 0, 0, 0, flags);
+            }
+            if batch.is_null() || EndDeferWindowPos(batch) == 0 {
+                for (control, flags) in affected {
+                    SetWindowPos(control, null_mut(), 0, 0, 0, 0, flags);
+                }
             }
         }
+        drop(controls);
+        // Show the new controls and their painted background in the same frame.
         unsafe {
             RedrawWindow(
                 window,
                 null(),
                 null_mut(),
-                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+                RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
             )
         };
     }
@@ -1001,7 +1093,7 @@ impl Panel {
                 return Err(Error::last_os_error().to_string());
             }
             let window = CreateWindowExW(
-                0,
+                WS_EX_COMPOSITED,
                 name.as_ptr(),
                 wide("Pulso").as_ptr(),
                 STYLE,
@@ -1075,14 +1167,12 @@ impl Panel {
                 if control.is_null() {
                     return Err(Error::last_os_error().to_string());
                 }
-                if !label {
-                    SetWindowSubclass(
-                        control,
-                        Some(button_proc),
-                        0,
-                        (&*panel.state as *const State) as usize,
-                    );
-                }
+                SetWindowSubclass(
+                    control,
+                    Some(control_proc),
+                    0,
+                    (&*panel.state as *const State) as usize,
+                );
                 panel
                     .state
                     .controls
@@ -1343,7 +1433,7 @@ impl Panel {
                 self.window,
                 null(),
                 null_mut(),
-                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+                RDW_INVALIDATE | RDW_NOERASE | RDW_ALLCHILDREN,
             );
         }
     }
@@ -1451,6 +1541,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 }
                 0
             }
+            // WM_PAINT fills the full client area, including the sidebar and cards.
+            WM_ERASEBKGND => 1,
             WM_PAINT => {
                 let mut paint: PAINTSTRUCT = zeroed();
                 let dc = BeginPaint(window, &mut paint);
@@ -1507,7 +1599,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 EndPaint(window, &paint);
                 0
             }
-            WM_CTLCOLORSTATIC => {
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
                 let dc = w as HDC;
                 let item = state.item_for(l as HWND);
                 let ink = match item.map(|item| item.font) {
@@ -1684,7 +1776,7 @@ fn draw_brand(dc: HDC, state: &State, dpi: u32) {
     }
 }
 
-unsafe extern "system" fn button_proc(
+unsafe extern "system" fn control_proc(
     window: HWND,
     message: u32,
     w: WPARAM,
@@ -1695,7 +1787,21 @@ unsafe extern "system" fn button_proc(
     let state = unsafe { &*(data as *const State) };
     unsafe {
         match message {
-            WM_MOUSEMOVE if state.hovered.get() != window && IsWindowEnabled(window) != 0 => {
+            WM_ERASEBKGND => {
+                let mut rect = RECT::default();
+                GetClientRect(window, &mut rect);
+                FillRect(
+                    w as HDC,
+                    &rect,
+                    state.background_for(state.item_for(window)),
+                );
+                return 1;
+            }
+            WM_MOUSEMOVE
+                if state.hovered.get() != window
+                    && IsWindowEnabled(window) != 0
+                    && state.item_for(window).is_some_and(Item::is_button) =>
+            {
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -1716,7 +1822,7 @@ unsafe extern "system" fn button_proc(
                     InvalidateRect(window, null(), 0);
                 }
                 if message == WM_NCDESTROY {
-                    RemoveWindowSubclass(window, Some(button_proc), subclass);
+                    RemoveWindowSubclass(window, Some(control_proc), subclass);
                 }
             }
             _ => {}
