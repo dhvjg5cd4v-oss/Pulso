@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod appearance;
+#[cfg(any(windows, test))]
+mod benchmark;
 #[cfg(windows)]
 mod displays;
 #[cfg(any(windows, test))]
@@ -12,6 +14,8 @@ mod hotkeys;
 mod league;
 #[cfg(windows)]
 mod menu;
+#[cfg(any(windows, test))]
+mod metrics;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]

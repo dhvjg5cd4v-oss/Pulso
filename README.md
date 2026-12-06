@@ -1,4 +1,4 @@
-# Pulso 0.11
+# Pulso 0.12
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -16,7 +16,7 @@ O instalador e o ZIP portátil já incluem o PresentMon e a biblioteca do LibreH
 
 No League of Legends, **Escolher janela** identifica as opções **Partida** e **Cliente**. Se você selecionar o cliente no lobby, o Pulso aguarda e passa a capturar o executável da partida quando ele entra em foco. Para exibir o overlay, use **Esc → Vídeo → Modo de janela → Sem bordas** dentro do jogo.
 
-**Ctrl + Shift + F10** mostra ou oculta o overlay. **Ctrl + Shift + F11** encerra o Pulso. Esses são os atalhos padrão. Para mudar um deles, abra **Atalhos**, clique na combinação correspondente e pressione o novo atalho. Use Ctrl, Alt ou Shift junto com uma letra, um número ou uma tecla de função (exceto F12, reservada pelo Windows). **Restaurar padrões** reaplica as combinações originais.
+**Ctrl + Shift + F10** mostra ou oculta o overlay. **Ctrl + Shift + F11** encerra o Pulso. Esses são os atalhos padrão. Para mudar um deles, abra **Atalhos**, clique na combinação correspondente e pressione o novo atalho. Use Ctrl, Alt ou Shift junto com uma letra, um número ou uma tecla de função (exceto F12, reservada pelo Windows). **Restaurar padrões** reaplica as combinações originais. **Ctrl + Shift + F9** inicia ou para um benchmark, com atalho editável na mesma página.
 
 Para jogar em uma tela e ver as métricas na outra, configure **Estender** em **Configurações → Sistema → Tela** no Windows e escolha a tela no botão **Monitor** do Pulso. O overlay fica visível durante a captura mesmo quando o jogo perde o foco. **Monitor → Janela do jogo** faz o overlay acompanhar o jogo enquanto ele está em foco. O Pulso salva a tela escolhida e usa a janela do jogo se ela estiver desconectada.
 
@@ -24,14 +24,26 @@ Minimizar a janela, clicar em **Recolher** ou fechar pelo **X** mantém o Pulso 
 
 Se o painel indicar que a captura parou, selecione novamente o jogo com **Ctrl + Shift + F8**. Se a captura não iniciar, encerre o Pulso e abra `Pulso.exe` com **Executar como administrador**. Use janela ou tela cheia sem bordas para exibir o overlay.
 
-## Aparência e atualizações
+## Personalizar o overlay
 
 Os menus de Aparência, GPU, Monitor e da área de notificação têm tema escuro. As opções ativas ficam marcadas, e os temas e as cores têm amostras no menu.
 
 - Em **Aparência**, escolha entre cinco temas de fundo do overlay, oito cores de destaque e cinco fontes. Você também pode ajustar o tamanho e a opacidade.
-- **Aparência → Layout → Faixa horizontal** distribui FPS, tempo de frame, CPU, GPU, RAM e VRAM em cartões lado a lado. **Cartão vertical** empilha as métricas.
+- Em **Aparência → Layout**, escolha **Cartão vertical** para uma grade compacta, **Faixa horizontal** para uma linha de cartões ou **Painel amplo** para usar mais espaço. No monitor secundário, o painel amplo mostra números maiores e um gráfico de tempo de frame dedicado com o pico recente. O gráfico aparece quando a métrica **Tempo do frame** está ativa.
+- Em **Métricas**, use **Mostrar**, **Ocultar**, **Subir** e **Descer** para montar o overlay. As temperaturas de CPU e GPU ficam disponíveis nessa lista e aparecem em °C quando há leitura do sensor.
+- Em **Aparência**, a prévia usa dados simulados e atualiza com as escolhas de layout, cor, fonte, escala e opacidade. **Ampliar prévia** mostra a mesma composição em uma área maior.
+- Com um jogo selecionado e a captura ativa, mudanças no monitor, layout, posição, tema, escala, opacidade e métricas são salvas no perfil do executável. Jogos ainda sem perfil usam o padrão. **Aparência → Usar padrão neste jogo** restaura os ajustes globais para o jogo ativo. Edite os ajustes sem um jogo ativo para definir o padrão.
 - Em **Aparência → Posição**, escolha um canto ou centralize o overlay no topo ou no rodapé. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.
 - **Aparência → 1% low** adiciona uma leitura opcional calculada pela média dos tempos dos 1% de frames mais lentos dos últimos 30 segundos. A leitura começa após pelo menos 5 segundos e 120 amostras.
+
+## Benchmark
+
+Selecione o jogo e abra **Benchmark → Iniciar gravação** ou pressione **Ctrl + Shift + F9**. Use o mesmo atalho para parar. O Pulso também encerra a sessão se a captura do jogo terminar ou se ela atingir 15 minutos ou 500 mil amostras.
+
+A última sessão mostra FPS médio, 1% low e o maior tempo de frame. O 1% low usa a média dos tempos dos 1% de frames mais lentos da sessão. **Abrir pasta dos CSVs** abre `%LOCALAPPDATA%\Pulso\Benchmarks`, onde cada gravação guarda os tempos de frame da cadeia de apresentação com mais amostras, o tempo relativo e o FPS instantâneo calculado por intervalo.
+
+## Sistema e atualizações
+
 - **Sistema → Iniciar com o Windows** abre o Pulso recolhido na área de notificação ao entrar na conta atual. Se você mover o executável para outra pasta, desative e ative a opção novamente para atualizar o caminho.
 - Em **Sistema → Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. Os componentes incluídos recebem as versões do pacote, e as preferências são preservadas.
 - Para acessar as versões no repositório privado, instale o [GitHub CLI](https://cli.github.com/) uma vez e execute `gh auth login --hostname github.com --web` no Terminal com a conta autorizada. Se acabou de instalar o GitHub CLI, reabra o Terminal e o Pulso. Para migrar da edição portátil para a instalada, encerre a antiga e execute o instalador uma vez.

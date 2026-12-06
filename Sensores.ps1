@@ -131,6 +131,7 @@ try {
             $nextGpuQuery = [DateTime]::UtcNow.AddSeconds(2)
         }
         $cpuPower = $null
+        $cpuTemperature = $null
         $bestGpu = $null
         $gpus = @{}
         $choices = @()
@@ -140,15 +141,20 @@ try {
             if ($kind -eq 'Cpu') {
                 $watts = Read-Sensor $device 'Power' @('CPU Package', 'Package', 'CPU Package Power', 'CPU PPT') -Positive
                 if ($null -ne $watts) { $cpuPower += $watts }
+                $temperature = Read-Sensor $device 'Temperature' @('CPU Package', 'Core (Tctl/Tdie)', 'Core (Tdie)', 'Core (Tctl)', 'CPU Core', 'Core Max', 'Core Average', 'CPU CCD*') -Positive
+                if ($null -ne $temperature -and ($null -eq $cpuTemperature -or $temperature -gt $cpuTemperature)) {
+                    $cpuTemperature = $temperature
+                }
             } elseif ($kind -like 'Gpu*') {
                 $load = Read-Sensor $device 'Load' @('GPU Core', 'D3D 3D', 'D3D 3D *')
                 $power = Read-Sensor $device 'Power' @('GPU Total Board Power', 'GPU Board Power', 'GPU Power', 'GPU Package', 'GPU PPT')
+                $temperature = Read-Sensor $device 'Temperature' @('GPU Core', 'GPU Temperature', 'GPU Package') -Positive
                 $memory = Read-Sensor $device 'SmallData' @('GPU Memory Used', 'D3D Dedicated Memory Used')
                 $memoryTotal = Read-Sensor $device 'SmallData' @('GPU Memory Total', 'D3D Dedicated Memory Total') -Positive
                 $score = if ($null -eq $load) { -1 } else { $load }
                 $id = [string]$device.Identifier
                 $label = $device.Name -replace '[\r\n|]', ' '
-                $gpu = @{ Name = $label; Score = $score; Load = $load; Power = $power; Memory = $memory; MemoryTotal = $memoryTotal }
+                $gpu = @{ Name = $label; Score = $score; Load = $load; Power = $power; Temperature = $temperature; Memory = $memory; MemoryTotal = $memoryTotal }
                 $gpus[$id] = $gpu
                 $choices += @($id, $label)
                 if ($null -eq $bestGpu -or $score -gt $bestGpu.Score) { $bestGpu = $gpu }
@@ -167,8 +173,9 @@ try {
             elseif (-not $pawnInstalled) { 'driver' }
             elseif (-not $elevated) { 'admin' }
             else { 'unsupported' }
-        $message = @('PULSO', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
-            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name, $cpuState, (Format-Sensor $bestGpu.MemoryTotal), $source) + $choices
+        $message = @('PULSO2', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
+            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name, $cpuState, (Format-Sensor $bestGpu.MemoryTotal), $source,
+            (Format-Sensor $cpuTemperature), (Format-Sensor $bestGpu.Temperature)) + $choices
         [Console]::WriteLine(($message -join '|'))
         Start-Sleep -Milliseconds 1000
     }

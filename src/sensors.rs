@@ -110,6 +110,8 @@ pub enum CpuPowerState {
 #[derive(Clone, Debug, Default)]
 pub struct HardwareSensors {
     pub cpu_watts: Option<f64>,
+    pub cpu_temperature: Option<f64>,
+    pub gpu_temperature: Option<f64>,
     pub cpu_power_state: CpuPowerState,
     pub gpu_percent: Option<f64>,
     pub gpu_watts: Option<f64>,
@@ -130,7 +132,16 @@ pub fn snapshot(feed: &HardwareFeed) -> Option<HardwareSensors> {
 
 pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
     let fields: Vec<_> = line.split('|').collect();
-    let ["PULSO", cpu, gpu, power, memory, name, state @ ..] = fields.as_slice() else {
+    let [
+        protocol @ ("PULSO" | "PULSO2"),
+        cpu,
+        gpu,
+        power,
+        memory,
+        name,
+        state @ ..,
+    ] = fields.as_slice()
+    else {
         return None;
     };
     let number = |text: &str| {
@@ -148,7 +159,16 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
             _ => CpuPowerState::Unavailable,
         }
     };
+    let with_temperature = *protocol == "PULSO2";
+    let temperature = |index| {
+        with_temperature
+            .then(|| number(state.get(index).copied()?))
+            .flatten()
+            .filter(|value: &f64| (0.0..=200.0).contains(value) && *value > 0.0)
+    };
     Some(HardwareSensors {
+        cpu_temperature: temperature(3),
+        gpu_temperature: temperature(4),
         cpu_watts,
         cpu_power_state,
         gpu_percent: number(gpu).filter(|n| *n <= 100.0),
@@ -162,7 +182,7 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
         gpu_name: (*name).to_owned(),
         gpu_source: state.get(2).copied().unwrap_or_default().to_owned(),
         gpu_choices: state
-            .get(3..)
+            .get(if with_temperature { 5.. } else { 3.. })
             .unwrap_or_default()
             .chunks_exact(2)
             .map(|pair| (pair[0].to_owned(), pair[1].to_owned()))
@@ -173,6 +193,15 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temperature_fields_keep_the_gpu_choices_aligned() {
+        let sensors =
+            parse_hardware("PULSO2|-|52|89|4096|GPU|driver|8192|game|61.5|54|/gpu/0|GPU").unwrap();
+        assert_eq!(sensors.cpu_temperature, Some(61.5));
+        assert_eq!(sensors.gpu_temperature, Some(54.0));
+        assert_eq!(sensors.gpu_choices, vec![("/gpu/0".into(), "GPU".into())]);
+    }
 
     #[test]
     fn zero_cpu_watts_is_unavailable_without_hiding_other_sensors() {

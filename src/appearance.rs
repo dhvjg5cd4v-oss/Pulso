@@ -1,5 +1,8 @@
-use crate::{overlay::rgb, preferences};
-use std::io;
+use crate::{
+    metrics::{Metric, Metrics},
+    overlay::rgb,
+    preferences,
+};
 use windows_sys::Win32::Foundation::COLORREF;
 
 pub const COLORS: [(&str, COLORREF); 8] = [
@@ -69,12 +72,18 @@ pub const THEMES: [Theme; 5] = [
 
 pub const SCALES: [(&str, i32); 4] = [("85%", 85), ("100%", 100), ("115%", 115), ("130%", 130)];
 pub const OPACITIES: [(&str, u8); 4] = [("70%", 179), ("85%", 217), ("93%", 237), ("100%", 255)];
-pub const LAYOUTS: [(&str, (i32, i32)); 2] = [
-    ("Cartão vertical", (330, 334)),
-    ("Faixa horizontal", (916, 140)),
-];
+pub const LAYOUTS: [&str; 3] = ["Cartão vertical", "Faixa horizontal", "Painel amplo"];
 
-#[derive(Clone, Copy, Debug)]
+pub struct Grid {
+    pub columns: i32,
+    pub card_width: i32,
+    pub card_height: i32,
+    pub gap: i32,
+    pub margin: i32,
+    pub top: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Appearance {
     pub color: usize,
     pub font: usize,
@@ -84,6 +93,7 @@ pub struct Appearance {
     pub layout: usize,
     pub corner: usize,
     pub show_low: bool,
+    pub metrics: Metrics,
 }
 
 impl Default for Appearance {
@@ -97,6 +107,7 @@ impl Default for Appearance {
             layout: 0,
             corner: 0,
             show_low: false,
+            metrics: Metrics::default(),
         }
     }
 }
@@ -117,16 +128,55 @@ impl Appearance {
     pub fn alpha(self) -> u8 {
         OPACITIES[self.opacity].1
     }
-    pub fn dimensions(self) -> (i32, i32) {
-        LAYOUTS[self.layout].1
+    pub fn grid(self) -> Grid {
+        match self.layout {
+            1 => Grid {
+                columns: self.metrics.count() as i32,
+                card_width: 150,
+                card_height: 87,
+                gap: 8,
+                margin: 14,
+                top: 40,
+            },
+            2 => Grid {
+                columns: 3,
+                card_width: 320,
+                card_height: 105,
+                gap: 14,
+                margin: 22,
+                top: if self.metrics.shows(Metric::Frame) {
+                    237
+                } else {
+                    81
+                },
+            },
+            _ => Grid {
+                columns: 2,
+                card_width: 164,
+                card_height: 79,
+                gap: 8,
+                margin: 14,
+                top: 40,
+            },
+        }
     }
 
-    pub fn load() -> Self {
+    pub fn dimensions(self) -> (i32, i32) {
+        let grid = self.grid();
+        let rows = (self.metrics.count() as i32 + grid.columns - 1) / grid.columns;
+        (
+            2 * grid.margin + grid.columns * grid.card_width + (grid.columns - 1) * grid.gap,
+            grid.top + rows * grid.card_height + (rows - 1) * grid.gap + grid.margin,
+        )
+    }
+
+    pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
-        for (key, value) in preferences::read("aparencia.ini")
-            .lines()
-            .filter_map(|line| line.split_once('='))
-        {
+        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            if key == "metricas" {
+                settings.metrics = Metrics::decode(value);
+                continue;
+            }
             let Ok(index) = value.trim().parse::<usize>() else {
                 continue;
             };
@@ -145,20 +195,18 @@ impl Appearance {
         settings
     }
 
-    pub fn save(self) -> io::Result<()> {
-        preferences::write(
-            "aparencia.ini",
-            &format!(
-                "cor={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\nlayout={}\ncanto={}\nlow={}\n",
-                self.color,
-                self.font,
-                self.theme,
-                self.size,
-                self.opacity,
-                self.layout,
-                self.corner,
-                usize::from(self.show_low)
-            ),
+    pub fn encode(self) -> String {
+        format!(
+            "cor={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\nlayout={}\ncanto={}\nlow={}\nmetricas={}\n",
+            self.color,
+            self.font,
+            self.theme,
+            self.size,
+            self.opacity,
+            self.layout,
+            self.corner,
+            usize::from(self.show_low),
+            self.metrics.encode(),
         )
     }
 }

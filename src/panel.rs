@@ -2,7 +2,8 @@ use crate::appearance::{Appearance, COLORS, FONTS, LAYOUTS, OPACITIES, SCALES, T
 use crate::displays::{self, Display};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
-use crate::overlay::{BACK, CARD, Canvas, MUTED, WHITE, message, rgb, wide};
+use crate::metrics::{METRICS, Metrics};
+use crate::overlay::{BACK, CARD, Canvas, MUTED, WHITE, draw_preview, message, rgb, wide};
 use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
 use std::cell::{Cell, RefCell};
@@ -15,10 +16,10 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_FOCUS, ODS_SELECTED, ODT_MENU,
+    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, ODT_MENU,
 };
 use windows_sys::Win32::UI::HiDpi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -52,6 +53,19 @@ const NAV_OVERVIEW: usize = 120;
 const NAV_APPEARANCE: usize = 121;
 const NAV_SHORTCUTS: usize = 122;
 const NAV_SYSTEM: usize = 123;
+const NAV_METRICS: usize = 124;
+const NAV_BENCHMARK: usize = 125;
+pub const RESTORE_PROFILE: usize = 137;
+pub const BENCHMARK: usize = 138;
+pub const OPEN_BENCHMARKS: usize = 139;
+const PROFILE_SCOPE: usize = 206;
+const LARGER_PREVIEW: usize = 140;
+const CLOSE_PREVIEW: usize = 141;
+const BENCHMARK_STATUS: usize = 207;
+const BENCHMARK_DETAIL: usize = 208;
+const BENCHMARK_SUMMARY: usize = 209;
+const METRIC_LABEL: usize = 5100;
+const METRIC_BASE: usize = 5200;
 const PICK_LAYOUT: usize = 130;
 const PICK_POSITION: usize = 131;
 const PICK_THEME: usize = 132;
@@ -75,6 +89,9 @@ enum Page {
     #[default]
     Overview,
     Appearance,
+    Preview,
+    Metrics,
+    Benchmark,
     Shortcuts,
     System,
 }
@@ -84,6 +101,8 @@ impl Page {
         match id {
             NAV_OVERVIEW => Some(Self::Overview),
             NAV_APPEARANCE => Some(Self::Appearance),
+            NAV_METRICS => Some(Self::Metrics),
+            NAV_BENCHMARK => Some(Self::Benchmark),
             NAV_SHORTCUTS => Some(Self::Shortcuts),
             NAV_SYSTEM => Some(Self::System),
             _ => None,
@@ -93,7 +112,9 @@ impl Page {
     fn cards(self) -> &'static [(i32, i32, i32, i32)] {
         match self {
             Self::Overview => &[(174, 75, 466, 159), (174, 249, 466, 101)],
-            Self::Appearance => &[(174, 75, 466, 93), (174, 183, 466, 207)],
+            Self::Appearance | Self::Preview => &[(174, 75, 466, 315)],
+            Self::Metrics => &[(174, 75, 466, 315)],
+            Self::Benchmark => &[(174, 75, 466, 142), (174, 232, 466, 156)],
             Self::Shortcuts => &[(174, 75, 466, 297)],
             Self::System => &[(174, 75, 466, 132), (174, 222, 466, 150)],
         }
@@ -131,8 +152,10 @@ const SHELL_ITEMS: &[Item] = &[
     Item::new(0, "Pulso", (54, 23, 82, 30), 2),
     Item::new(NAV_OVERVIEW, "Visão geral", (12, 76, 128, 37), 4),
     Item::new(NAV_APPEARANCE, "Aparência", (12, 119, 128, 37), 4),
-    Item::new(NAV_SHORTCUTS, "Atalhos", (12, 162, 128, 37), 4),
-    Item::new(NAV_SYSTEM, "Sistema", (12, 205, 128, 37), 4),
+    Item::new(NAV_METRICS, "Métricas", (12, 162, 128, 37), 4),
+    Item::new(NAV_BENCHMARK, "Benchmark", (12, 205, 128, 37), 4),
+    Item::new(NAV_SHORTCUTS, "Atalhos", (12, 248, 128, 37), 4),
+    Item::new(NAV_SYSTEM, "Sistema", (12, 291, 128, 37), 4),
     Item::new(HIDE, "Recolher", (12, 340, 128, 36), 4),
     Item::new(
         0,
@@ -161,28 +184,84 @@ const OVERVIEW_ITEMS: &[Item] = &[
 
 const APPEARANCE_ITEMS: &[Item] = &[
     Item::new(0, "Aparência", (174, 18, 466, 42), 0),
-    Item::new(0, "LAYOUT E POSIÇÃO", (192, 88, 427, 20), 3),
-    Item::new(PICK_LAYOUT, "", (192, 116, 209, 34), 4),
-    Item::new(PICK_POSITION, "", (412, 116, 209, 34), 4),
-    Item::new(0, "ESTILO E MÉTRICAS", (192, 196, 427, 20), 3),
-    Item::new(PICK_THEME, "", (192, 226, 209, 34), 4),
-    Item::new(PICK_COLOR, "", (412, 226, 209, 34), 4),
-    Item::new(PICK_FONT, "", (192, 275, 209, 34), 4),
-    Item::new(PICK_SIZE, "", (412, 275, 209, 34), 4),
-    Item::new(PICK_OPACITY, "", (192, 324, 209, 34), 4),
-    Item::new(LOW, "", (412, 324, 209, 34), 4),
+    Item::new(PICK_LAYOUT, "", (192, 93, 207, 30), 4),
+    Item::new(PICK_POSITION, "", (192, 128, 207, 30), 4),
+    Item::new(PICK_THEME, "", (192, 163, 207, 30), 4),
+    Item::new(PICK_COLOR, "", (192, 198, 207, 30), 4),
+    Item::new(PICK_FONT, "", (192, 233, 207, 30), 4),
+    Item::new(PICK_SIZE, "", (192, 268, 207, 30), 4),
+    Item::new(PICK_OPACITY, "", (192, 303, 207, 30), 4),
+    Item::new(LOW, "", (192, 338, 207, 30), 4),
+    Item::new(0, "PRÉVIA · DADOS SIMULADOS", (421, 93, 198, 20), 3),
+    Item::new(LARGER_PREVIEW, "Ampliar prévia", (421, 280, 198, 27), 4),
+    Item::new(PROFILE_SCOPE, "Perfil padrão", (421, 314, 198, 20), 1),
+    Item::new(
+        RESTORE_PROFILE,
+        "Usar padrão neste jogo",
+        (421, 344, 198, 24),
+        4,
+    ),
+];
+
+const METRIC_ROWS: [Item; 4 * METRICS.len()] = metric_rows();
+
+const fn metric_rows() -> [Item; 4 * METRICS.len()] {
+    let mut items = [Item::new(0, "", (0, 0, 0, 0), 1); 4 * METRICS.len()];
+    let mut row = 0;
+    while row < METRICS.len() {
+        let y = 92 + row as i32 * 35;
+        let base = METRIC_BASE + row * 3;
+        items[row * 4] = Item::new(METRIC_LABEL + row, "", (192, y + 6, 206, 23), 1);
+        items[row * 4 + 1] = Item::new(base, "Mostrar", (407, y, 98, 30), 4);
+        items[row * 4 + 2] = Item::new(base + 1, "Subir", (515, y, 49, 30), 4);
+        items[row * 4 + 3] = Item::new(base + 2, "Descer", (572, y, 49, 30), 4);
+        row += 1;
+    }
+    items
+}
+
+const BENCHMARK_ITEMS: &[Item] = &[
+    Item::new(0, "Benchmark", (174, 18, 466, 42), 0),
+    Item::new(
+        BENCHMARK_STATUS,
+        "Pronto para gravar",
+        (192, 91, 428, 28),
+        2,
+    ),
+    Item::new(
+        BENCHMARK_DETAIL,
+        "Selecione um jogo para começar.",
+        (192, 125, 428, 34),
+        1,
+    ),
+    Item::new(BENCHMARK, "Iniciar gravação", (192, 169, 167, 32), 4),
+    Item::new(
+        OPEN_BENCHMARKS,
+        "Abrir pasta dos CSVs",
+        (370, 169, 175, 32),
+        4,
+    ),
+    Item::new(0, "ÚLTIMA SESSÃO", (192, 249, 427, 20), 3),
+    Item::new(
+        BENCHMARK_SUMMARY,
+        "Nenhuma sessão nesta execução.",
+        (192, 280, 428, 83),
+        1,
+    ),
 ];
 
 const SHORTCUT_ITEMS: &[Item] = &[
     Item::new(0, "Atalhos", (174, 18, 466, 42), 0),
-    Item::new(0, "Selecionar o jogo em foco", (192, 109, 230, 22), 1),
-    Item::new(SHORTCUT_BASE, "", (427, 100, 194, 35), 4),
-    Item::new(0, "Mostrar ou ocultar o overlay", (192, 162, 230, 22), 1),
-    Item::new(SHORTCUT_BASE + 1, "", (427, 153, 194, 35), 4),
-    Item::new(0, "Encerrar o Pulso", (192, 215, 230, 22), 1),
-    Item::new(SHORTCUT_BASE + 2, "", (427, 206, 194, 35), 4),
-    Item::new(SHORTCUT_HINT, "", (192, 255, 419, 40), 1),
-    Item::new(RESET_SHORTCUTS, "Restaurar padrões", (192, 311, 170, 35), 4),
+    Item::new(0, "Selecionar o jogo em foco", (192, 104, 230, 22), 1),
+    Item::new(SHORTCUT_BASE, "", (427, 96, 194, 32), 4),
+    Item::new(0, "Mostrar ou ocultar o overlay", (192, 145, 230, 22), 1),
+    Item::new(SHORTCUT_BASE + 1, "", (427, 137, 194, 32), 4),
+    Item::new(0, "Encerrar o Pulso", (192, 186, 230, 22), 1),
+    Item::new(SHORTCUT_BASE + 2, "", (427, 178, 194, 32), 4),
+    Item::new(0, "Iniciar ou parar benchmark", (192, 227, 230, 22), 1),
+    Item::new(SHORTCUT_BASE + 3, "", (427, 219, 194, 32), 4),
+    Item::new(SHORTCUT_HINT, "", (192, 262, 419, 38), 1),
+    Item::new(RESET_SHORTCUTS, "Restaurar padrões", (192, 317, 170, 35), 4),
 ];
 
 const SYSTEM_ITEMS: &[Item] = &[
@@ -201,6 +280,20 @@ const SECTIONS: &[(Option<Page>, &[Item])] = &[
     (None, SHELL_ITEMS),
     (Some(Page::Overview), OVERVIEW_ITEMS),
     (Some(Page::Appearance), APPEARANCE_ITEMS),
+    (
+        Some(Page::Preview),
+        &[
+            Item::new(0, "Prévia do overlay", (174, 18, 284, 42), 0),
+            Item::new(CLOSE_PREVIEW, "Voltar aos ajustes", (464, 23, 176, 32), 4),
+            Item::new(0, "DADOS SIMULADOS", (192, 92, 427, 20), 3),
+        ],
+    ),
+    (
+        Some(Page::Metrics),
+        &[Item::new(0, "Métricas", (174, 18, 466, 42), 0)],
+    ),
+    (Some(Page::Metrics), &METRIC_ROWS),
+    (Some(Page::Benchmark), BENCHMARK_ITEMS),
     (Some(Page::Shortcuts), SHORTCUT_ITEMS),
     (Some(Page::System), SYSTEM_ITEMS),
 ];
@@ -490,7 +583,10 @@ impl Panel {
             {
                 let label = !item.is_button();
                 let visible = item.id != PREPARE && owner.is_none_or(|page| page == Page::Overview);
-                let label_style = if matches!(item.id, DETAIL | SHORTCUT_HINT) {
+                let label_style = if matches!(
+                    item.id,
+                    DETAIL | SHORTCUT_HINT | BENCHMARK_DETAIL | BENCHMARK_SUMMARY
+                ) {
                     SS_NOPREFIX
                 } else {
                     SS_NOPREFIX | SS_ENDELLIPSIS
@@ -544,6 +640,7 @@ impl Panel {
             );
             panel.state.layout(dpi);
             panel.set_appearance(appearance);
+            panel.set_profile(false, false);
             panel.refresh_startup();
             let in_tray = panel.state.add_to_tray(window);
             if !start_hidden || !in_tray {
@@ -635,6 +732,47 @@ impl Panel {
         );
     }
 
+    pub fn set_profile(&self, game: bool, custom: bool) {
+        self.update_text(
+            PROFILE_SCOPE,
+            match (game, custom) {
+                (true, true) => "Ajustes deste jogo",
+                (true, false) => "Jogo usa o padrão",
+                _ => "Editando o padrão",
+            },
+        );
+        unsafe {
+            EnableWindow(
+                GetDlgItem(self.window, RESTORE_PROFILE as i32),
+                i32::from(custom),
+            )
+        };
+    }
+
+    pub fn benchmark_visible(&self) -> bool {
+        self.state.page.get() == Page::Benchmark
+    }
+
+    pub fn benchmark_status(&self, title: &str, detail: &str, button: &str, enabled: bool) {
+        self.update_text_if_changed(BENCHMARK_STATUS, title);
+        self.update_text_if_changed(BENCHMARK_DETAIL, detail);
+        self.update_text_if_changed(BENCHMARK, button);
+        unsafe {
+            let control = GetDlgItem(self.window, BENCHMARK as i32);
+            if (IsWindowEnabled(control) != 0) != enabled {
+                EnableWindow(control, i32::from(enabled));
+            }
+        }
+    }
+
+    pub fn benchmark_summary(&self, text: &str) {
+        self.update_text(BENCHMARK_SUMMARY, text);
+    }
+
+    pub fn set_monitor_id(&self, id: &str) {
+        id.clone_into(&mut self.state.monitor_id.borrow_mut());
+    }
+
     pub fn monitor_id(&self) -> String {
         self.state.monitor_id.borrow().clone()
     }
@@ -692,7 +830,7 @@ impl Panel {
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.appearance.set(appearance);
         for (id, field, value) in [
-            (PICK_LAYOUT, "Layout", LAYOUTS[appearance.layout].0),
+            (PICK_LAYOUT, "Layout", LAYOUTS[appearance.layout]),
             (PICK_THEME, "Tema", THEMES[appearance.theme].name),
             (PICK_COLOR, "Cor", COLORS[appearance.color].0),
             (PICK_FONT, "Fonte", FONTS[appearance.font]),
@@ -711,6 +849,26 @@ impl Panel {
             self.update_text(id, &format!("{field} · {value}"));
         }
         self.update_position();
+        for (index, field) in appearance.metrics.order.into_iter().enumerate() {
+            let base = METRIC_BASE + index * 3;
+            let visible = appearance.metrics.shows(field);
+            self.update_text(METRIC_LABEL + index, field.label());
+            self.update_text(base, if visible { "Ocultar" } else { "Mostrar" });
+            unsafe {
+                EnableWindow(
+                    GetDlgItem(self.window, base as i32),
+                    i32::from(!visible || appearance.metrics.count() > 1),
+                );
+                EnableWindow(
+                    GetDlgItem(self.window, (base + 1) as i32),
+                    i32::from(index > 0),
+                );
+                EnableWindow(
+                    GetDlgItem(self.window, (base + 2) as i32),
+                    i32::from(index + 1 < METRICS.len()),
+                );
+            }
+        }
         unsafe {
             RedrawWindow(
                 self.window,
@@ -732,6 +890,23 @@ impl Panel {
         );
         unsafe {
             EnableWindow(GetDlgItem(self.window, UPDATE as i32), i32::from(!updating));
+        }
+    }
+
+    fn update_text_if_changed(&self, id: usize, value: &str) {
+        let mut buffer = [0u16; 160];
+        let length = unsafe {
+            GetWindowTextW(
+                GetDlgItem(self.window, id as i32),
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+            )
+        };
+        if !value
+            .encode_utf16()
+            .eq(buffer[..length as usize].iter().copied())
+        {
+            self.update_text(id, value);
         }
     }
 
@@ -764,6 +939,10 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let id = w & 0xffff;
                 if id == HIDE {
                     hide_to_tray(window, state);
+                } else if id == LARGER_PREVIEW {
+                    state.show_page(window, Page::Preview);
+                } else if id == CLOSE_PREVIEW {
+                    state.show_page(window, Page::Appearance);
                 } else if let Some(page) = Page::for_navigation(id) {
                     state.show_page(window, page);
                 } else if (PICK_LAYOUT..=PICK_OPACITY).contains(&id) {
@@ -775,6 +954,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 } else if id == MONITOR_MENU {
                     monitor_menu(window, state);
                 } else if shortcut_action(id).is_some()
+                    || (METRIC_BASE..METRIC_BASE + METRICS.len() * 3).contains(&id)
                     || matches!(
                         id,
                         TOGGLE
@@ -785,6 +965,9 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                             | RESET_SHORTCUTS
                             | STARTUP
                             | LOW
+                            | RESTORE_PROFILE
+                            | BENCHMARK
+                            | OPEN_BENCHMARKS
                     )
                 {
                     PostMessageW(window, ACTION, id, 0);
@@ -825,6 +1008,31 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 for &(x, y, width, height) in state.page.get().cards() {
                     canvas.round((x, y, width, height), 18, rgb(39, 49, 61));
                     canvas.round((x + 1, y + 1, width - 2, height - 2), 17, CARD);
+                }
+                if state.page.get() == Page::Appearance {
+                    canvas.round((413, 119, 207, 152), 14, SIDEBAR);
+                    draw_preview(
+                        dc,
+                        RECT {
+                            left: s(421),
+                            top: s(127),
+                            right: s(612),
+                            bottom: s(263),
+                        },
+                        state.appearance.get(),
+                    );
+                } else if state.page.get() == Page::Preview {
+                    canvas.round((188, 115, 438, 257), 14, SIDEBAR);
+                    draw_preview(
+                        dc,
+                        RECT {
+                            left: s(197),
+                            top: s(124),
+                            right: s(617),
+                            bottom: s(363),
+                        },
+                        state.appearance.get(),
+                    );
                 }
                 EndPaint(window, &paint);
                 0
@@ -922,8 +1130,10 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, state: &State) {
     let id = item.CtlID as usize;
     let nav = Page::for_navigation(id);
     let in_sidebar = nav.is_some() || id == HIDE;
-    let active = nav.is_some_and(|page| page == state.page.get());
-    let primary = id == CHOOSE_WINDOW;
+    let active = nav.is_some_and(|page| {
+        page == state.page.get() || (page == Page::Appearance && state.page.get() == Page::Preview)
+    });
+    let primary = matches!(id, CHOOSE_WINDOW | BENCHMARK);
     let pressed = item.itemState & ODS_SELECTED != 0;
     let accent = state.appearance.get().accent();
     let color = if primary {
@@ -941,7 +1151,9 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, state: &State) {
     } else {
         BUTTON
     };
-    let ink = if primary {
+    let ink = if item.itemState & ODS_DISABLED != 0 {
+        rgb(125, 142, 158)
+    } else if primary {
         BACK
     } else if active {
         accent
@@ -1053,11 +1265,28 @@ pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
             return true;
         }
     }
+    if let Some(offset) = id
+        .checked_sub(METRIC_BASE)
+        .filter(|offset| *offset < METRICS.len() * 3)
+    {
+        return edit_metrics(&mut appearance.metrics, offset / 3, offset % 3);
+    }
     if id == LOW {
         appearance.show_low = !appearance.show_low;
         return true;
     }
     false
+}
+
+fn edit_metrics(metrics: &mut Metrics, row: usize, action: usize) -> bool {
+    let neighbor = match action {
+        0 => return metrics.toggle(metrics.order[row]),
+        1 if row > 0 => row - 1,
+        2 if row + 1 < metrics.order.len() => row + 1,
+        _ => return false,
+    };
+    metrics.order.swap(row, neighbor);
+    true
 }
 
 fn appearance_menu(window: HWND, state: &State, button: usize) {
@@ -1067,7 +1296,7 @@ fn appearance_menu(window: HWND, state: &State, button: usize) {
             "LAYOUT",
             LAYOUT_BASE,
             appearance.layout,
-            LAYOUTS.iter().map(|(label, _)| (*label, None)).collect(),
+            LAYOUTS.into_iter().map(|label| (label, None)).collect(),
         ),
         PICK_POSITION => (
             if state.per_game.get() {

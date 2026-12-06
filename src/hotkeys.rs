@@ -5,7 +5,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 pub const SELECT: usize = 0;
 pub const TOGGLE: usize = 1;
 pub const EXIT: usize = 2;
-pub const ACTIONS: usize = 3;
+pub const BENCHMARK: usize = 3;
+pub const ACTIONS: usize = 4;
 const MODIFIERS: u32 = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +26,7 @@ pub const DEFAULTS: [Chord; ACTIONS] = [
     default_chord(VK_F8),
     default_chord(VK_F10),
     default_chord(VK_F11),
+    default_chord(VK_F9),
 ];
 
 impl Chord {
@@ -217,11 +219,21 @@ fn config_path() -> Option<PathBuf> {
 
 fn parse_config(text: &str) -> Option<[Chord; ACTIONS]> {
     let mut lines = text.lines();
+    let parse = |line: &str| {
+        let (modifiers, key) = line.split_once(',')?;
+        Chord::validated(modifiers.parse().ok()?, key.parse().ok()?)
+    };
     let mut chords = DEFAULTS;
-    for chord in &mut chords {
-        let (modifiers, key) = lines.next()?.split_once(',')?;
-        *chord = Chord::validated(modifiers.parse().ok()?, key.parse().ok()?)?;
+    for action in [SELECT, TOGGLE, EXIT] {
+        chords[action] = parse(lines.next()?)?;
     }
+    chords[BENCHMARK] = match lines.next() {
+        Some(line) => parse(line)?,
+        None => [VK_F9, VK_F7, VK_F6, VK_F5]
+            .into_iter()
+            .map(default_chord)
+            .find(|chord| !chords[..BENCHMARK].contains(chord))?,
+    };
     (lines.next().is_none() && unique(&chords)).then_some(chords)
 }
 

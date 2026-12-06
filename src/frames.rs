@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::benchmark::Recording;
 use csv::{ByteRecord, ReaderBuilder};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
@@ -96,6 +98,8 @@ impl GraphicsApi {
 #[derive(Default)]
 pub struct Frames {
     chains: HashMap<Vec<u8>, Chain>,
+    #[cfg(windows)]
+    pub recording: Option<Recording>,
 }
 
 struct Chain {
@@ -125,6 +129,10 @@ impl Frames {
         api: Option<GraphicsApi>,
         now: Instant,
     ) {
+        #[cfg(windows)]
+        if let Some(recording) = self.recording.as_mut() {
+            recording.push(address, time, interval);
+        }
         if let Some(chain) = self.chains.get_mut(address) {
             chain.push(time, interval, api, now);
             return;

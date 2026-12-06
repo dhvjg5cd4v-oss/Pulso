@@ -1,19 +1,21 @@
 use crate::appearance::Appearance;
+use crate::benchmark::{Recording, Summary};
 use crate::displays;
 use crate::frames::{FrameStats, Frames, GraphicsApi, HISTORY, read_capture};
-use crate::hotkeys::{Chord, EXIT, Hotkeys, SELECT, TOGGLE};
+use crate::hotkeys::{BENCHMARK, Chord, EXIT, Hotkeys, SELECT, TOGGLE};
 use crate::league::{LeagueFollow, LeagueProcess};
+use crate::metrics::Metric;
 use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
 use crate::updater::{Update, UpdateEvent};
 use crate::window_picker;
 use crate::{
-    preferences::{self, Profiles},
+    preferences::{self, OverlaySettings, Profiles},
     startup,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Error};
+use std::io::{self, BufRead, BufReader, Error};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
@@ -199,6 +201,8 @@ struct View {
     ram_total_gib: Option<f64>,
     hardware: HardwareSensors,
     status: String,
+    game_name: String,
+    recording: bool,
     demo: bool,
 }
 
@@ -306,10 +310,11 @@ pub fn run() -> Result<(), String> {
         .to_owned();
     let presentmon = root.join("dependencias/PresentMon.exe");
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    let mut appearance = Appearance::load();
+    let mut defaults = OverlaySettings::load();
+    let mut settings = defaults.clone();
     let installed_ram = sensors::installed_ram_gib();
     let view = RefCell::new(View {
-        appearance,
+        appearance: settings.appearance,
         cpu_name: sensors::cpu_name(),
         dpi: 96,
         demo,
@@ -317,14 +322,15 @@ pub fn run() -> Result<(), String> {
     });
     let window = create_window(&view)?;
     let _window_guard = WindowGuard(window);
-    let monitor_id = preferences::read("monitor.txt").trim().to_owned();
-    let mut monitor = displays::preferred(&monitor_id);
-    let mut panel = Panel::open(appearance, start_hidden, monitor_id)?;
+    let mut monitor = displays::preferred(&settings.monitor);
+    let mut panel = Panel::open(settings.appearance, start_hidden, settings.monitor.clone())?;
     panel.set_monitor_label(monitor.as_ref());
     let mut profiles = Profiles::load();
+    let mut current_game = None::<String>;
+    let mut benchmarks = Benchmarks::default();
     let mut gpu_id = preferences::read("gpu.txt").trim().to_owned();
     panel.set_gpus(&[], &gpu_id, "");
-    unsafe { SetLayeredWindowAttributes(window, 0, appearance.alpha(), LWA_ALPHA) };
+    unsafe { SetLayeredWindowAttributes(window, 0, settings.appearance.alpha(), LWA_ALPHA) };
     let mut hotkeys = Hotkeys::open(window);
     let mut editing_shortcut = None;
     panel.set_shortcuts(&hotkeys.labels(), None);
@@ -403,6 +409,17 @@ pub fn run() -> Result<(), String> {
                 panel::ACTION if event.wParam == panel::QUIT => break,
                 WM_HOTKEY if global_action == Some(TOGGLE) => enabled = !enabled,
                 panel::ACTION if event.wParam == panel::TOGGLE => enabled = !enabled,
+                WM_HOTKEY if global_action == Some(BENCHMARK) && !demo => {
+                    benchmarks.toggle(capture.as_mut());
+                }
+                panel::ACTION if event.wParam == panel::BENCHMARK && !demo => {
+                    benchmarks.toggle(capture.as_mut());
+                }
+                panel::ACTION if event.wParam == panel::OPEN_BENCHMARKS => {
+                    if let Err(error) = open_benchmarks(panel.window) {
+                        message(&format!("Não foi possível abrir a pasta. {error}"));
+                    }
+                }
                 panel::ACTION if event.wParam == panel::CPU_HELP => show_cpu_help(panel.window),
                 panel::ACTION if event.wParam == panel::UPDATE => {
                     if updater.is_none() {
@@ -470,32 +487,78 @@ pub fn run() -> Result<(), String> {
                     }
                     panel.refresh_startup();
                 }
-                panel::MONITOR_CHANGED | DISPLAYS_CHANGED => {
-                    let id = panel.monitor_id();
-                    monitor = displays::preferred(&id);
+                DISPLAYS_CHANGED => {
+                    monitor = displays::preferred(&settings.monitor);
                     panel.set_monitor_label(monitor.as_ref());
-                    if event.message == panel::MONITOR_CHANGED
-                        && let Err(error) = preferences::write("monitor.txt", &id)
+                }
+                panel::MONITOR_CHANGED => {
+                    let mut next = settings.clone();
+                    next.monitor = panel.monitor_id();
+                    match save_settings(
+                        &next,
+                        current_game.as_deref(),
+                        &mut defaults,
+                        &mut profiles,
+                    ) {
+                        Ok(()) => {
+                            settings = next;
+                            monitor = displays::preferred(&settings.monitor);
+                        }
+                        Err(error) => {
+                            message(&format!("Não foi possível salvar o monitor. {error}"))
+                        }
+                    }
+                    panel.set_monitor_id(&settings.monitor);
+                    panel.set_monitor_label(monitor.as_ref());
+                    panel.set_profile(
+                        current_game.is_some(),
+                        current_game
+                            .as_deref()
+                            .is_some_and(|game| profiles.contains(game)),
+                    );
+                }
+                panel::ACTION if event.wParam == panel::RESTORE_PROFILE => {
+                    if let Some(game) = current_game.as_deref()
+                        && MessageBoxW(
+                            panel.window, wide("Usar os ajustes padrão neste jogo e remover as personalizações dele?").as_ptr(),
+                            wide("Perfil do jogo").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+                        ) == IDYES
                     {
-                        message(&format!("Não foi possível salvar o monitor. {error}"));
+                        if let Err(error) = profiles.set(game, None) {
+                            message(&format!("Não foi possível restaurar o perfil. {error}"));
+                        } else {
+                            settings = defaults.clone();
+                            monitor = apply_settings(window, &view, &panel, &settings);
+                            panel.set_profile(true, false);
+                        }
                     }
                 }
                 panel::ACTION => {
-                    if (panel::CORNER_BASE..panel::CORNER_BASE + preferences::CORNERS.len())
+                    let mut next = settings.clone();
+                    let appearance_changed = if (panel::CORNER_BASE
+                        ..panel::CORNER_BASE + preferences::CORNERS.len())
                         .contains(&event.wParam)
                     {
-                        let corner = event.wParam - panel::CORNER_BASE;
-                        let profile = capture
-                            .as_ref()
-                            .and_then(|capture| capture.profile.as_deref());
-                        let result = if let Some(profile) = profile {
-                            profiles.set_corner(profile, corner)
-                        } else {
-                            appearance.corner = corner;
-                            appearance.save()
-                        };
-                        if let Err(error) = result {
-                            message(&format!("Não foi possível salvar a posição. {error}"));
+                        next.appearance.corner = event.wParam - panel::CORNER_BASE;
+                        true
+                    } else {
+                        panel::apply_appearance_choice(&mut next.appearance, event.wParam)
+                    };
+                    if appearance_changed {
+                        match save_settings(
+                            &next,
+                            current_game.as_deref(),
+                            &mut defaults,
+                            &mut profiles,
+                        ) {
+                            Ok(()) => {
+                                settings = next;
+                                monitor = apply_settings(window, &view, &panel, &settings);
+                                panel.set_profile(current_game.is_some(), current_game.is_some());
+                            }
+                            Err(error) => {
+                                message(&format!("Não foi possível salvar a aparência. {error}"))
+                            }
                         }
                     } else if let Some(device) = panel.gpu_choice(event.wParam) {
                         if let Err(error) = preferences::write("gpu.txt", &device) {
@@ -510,15 +573,6 @@ pub fn run() -> Result<(), String> {
                     } else if let Some(action) = panel::shortcut_action(event.wParam) {
                         editing_shortcut = Some(action);
                         panel.set_shortcuts(&hotkeys.labels(), editing_shortcut);
-                    } else if panel::apply_appearance_choice(&mut appearance, event.wParam) {
-                        view.borrow_mut().appearance = appearance;
-                        panel.set_appearance(appearance);
-                        SetLayeredWindowAttributes(window, 0, appearance.alpha(), LWA_ALPHA);
-                        if let Err(error) = appearance.save() {
-                            message(&format!(
-                                "A aparência foi aplicada, mas não pôde ser salva. {error}"
-                            ));
-                        }
                     }
                 }
                 WM_TIMER => {}
@@ -594,6 +648,7 @@ pub fn run() -> Result<(), String> {
                     .filter(|target| target.league() == LeagueProcess::Match)
             };
             if let Some(target) = requested {
+                benchmarks.stop(capture.as_ref());
                 drop(capture.take());
                 drop(hardware.take());
                 if target.league() != LeagueProcess::Client {
@@ -616,11 +671,36 @@ pub fn run() -> Result<(), String> {
                 Ok(None) => false,
                 Err(_) => true,
             });
+            let game = capture
+                .as_ref()
+                .filter(|_| !stopped)
+                .and_then(|capture| capture.profile.as_deref());
+            if current_game.as_deref() != game {
+                current_game = game.map(str::to_owned);
+                settings = profiles.effective(game, &defaults);
+                monitor = apply_settings(window, &view, &panel, &settings);
+                panel.set_profile(
+                    game.is_some(),
+                    game.is_some_and(|game| profiles.contains(game)),
+                );
+            }
+            let appearance = settings.appearance;
+            benchmarks.update(
+                &panel,
+                capture.as_ref(),
+                stopped,
+                demo,
+                hotkeys.chord(BENCHMARK),
+            );
             {
                 let mut view = view.borrow_mut();
+                view.recording = benchmarks.started.is_some();
                 if demo {
                     update_demo(&mut view, start.elapsed().as_secs_f64());
                 } else if let Some(capture) = &capture {
+                    if view.game_name != capture.name {
+                        view.game_name.clone_from(&capture.name);
+                    }
                     if enabled {
                         system.refresh(Instant::now());
                     }
@@ -674,11 +754,8 @@ pub fn run() -> Result<(), String> {
                     &view,
                 );
             }
-            let profile = capture
-                .as_ref()
-                .and_then(|capture| capture.profile.as_deref());
-            let corner = profiles.corner(profile, appearance.corner);
-            panel.position_context(corner, profile.is_some());
+            let corner = appearance.corner;
+            panel.position_context(corner, current_game.is_some());
             let target = focused.filter(|(_, pid)| capture.as_ref().is_some_and(|c| c.pid == *pid));
             let position = if let Some(monitor) = &monitor {
                 (demo || capture.is_some() && !stopped).then_some((monitor.work_area, monitor.dpi))
@@ -699,7 +776,7 @@ pub fn run() -> Result<(), String> {
             };
             let (logical_width, logical_height) = appearance.dimensions();
             let mut dpi = appearance.scaled_dpi(if dpi == 0 { 96 } else { dpi as i32 });
-            if appearance.layout != 0 {
+            if appearance.layout != 0 || monitor.is_some() {
                 dpi = dpi
                     .min((area.right - area.left) * 96 / (logical_width + 2 * INSET))
                     .min((area.bottom - area.top) * 96 / (logical_height + 2 * INSET))
@@ -739,6 +816,181 @@ pub fn run() -> Result<(), String> {
 
             InvalidateRect(window, null(), 0);
         }
+    }
+    benchmarks.stop(capture.as_ref());
+    if let Some(export) = benchmarks.export.take() {
+        match export.join() {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => message(&format!("Falha ao salvar o benchmark. {error}")),
+            Err(_) => message("O benchmark não pôde ser salvo."),
+        }
+    }
+    Ok(())
+}
+
+fn save_settings(
+    settings: &OverlaySettings,
+    game: Option<&str>,
+    defaults: &mut OverlaySettings,
+    profiles: &mut Profiles,
+) -> io::Result<()> {
+    if let Some(game) = game {
+        profiles.set(game, Some(settings))
+    } else {
+        settings.save()?;
+        defaults.clone_from(settings);
+        Ok(())
+    }
+}
+
+fn apply_settings(
+    window: HWND,
+    view: &RefCell<View>,
+    panel: &Panel,
+    settings: &OverlaySettings,
+) -> Option<displays::Display> {
+    view.borrow_mut().appearance = settings.appearance;
+    panel.set_appearance(settings.appearance);
+    unsafe { SetLayeredWindowAttributes(window, 0, settings.appearance.alpha(), LWA_ALPHA) };
+    panel.set_monitor_id(&settings.monitor);
+    let monitor = displays::preferred(&settings.monitor);
+    panel.set_monitor_label(monitor.as_ref());
+    monitor
+}
+
+#[derive(Default)]
+struct Benchmarks {
+    started: Option<Instant>,
+    export: Option<thread::JoinHandle<io::Result<Summary>>>,
+}
+
+impl Benchmarks {
+    fn toggle(&mut self, capture: Option<&mut Capture>) {
+        if self.started.is_some() {
+            self.stop(capture.as_deref());
+        } else if self.export.is_none()
+            && let Some(capture) = capture
+            && matches!(capture.child.try_wait(), Ok(None))
+            && let Ok(mut frames) = capture.frames.lock()
+        {
+            frames.recording = Some(Recording::default());
+            self.started = Some(Instant::now());
+        }
+    }
+
+    fn stop(&mut self, capture: Option<&Capture>) {
+        if self.started.take().is_none() {
+            return;
+        }
+        if let Some(capture) = capture
+            && let Some(recording) = capture
+                .frames
+                .lock()
+                .ok()
+                .and_then(|mut frames| frames.recording.take())
+        {
+            let game = capture.name.clone();
+            self.export = Some(thread::spawn(move || {
+                recording.export(&benchmark_directory()?, &game)
+            }));
+        }
+    }
+
+    fn update(
+        &mut self,
+        panel: &Panel,
+        capture: Option<&Capture>,
+        stopped: bool,
+        demo: bool,
+        chord: Chord,
+    ) {
+        if let Some(started) = self.started {
+            let elapsed = started.elapsed().as_secs();
+            if stopped
+                || elapsed >= 15 * 60
+                || capture.is_some_and(|capture| {
+                    capture.frames.lock().ok().is_some_and(|frames| {
+                        frames.recording.as_ref().is_some_and(Recording::full)
+                    })
+                })
+            {
+                self.stop(capture);
+            } else {
+                if panel.benchmark_visible() {
+                    panel.benchmark_status(
+                        "Gravação em andamento",
+                        &format!(
+                            "{:02}:{:02} · {} para parar",
+                            elapsed / 60,
+                            elapsed % 60,
+                            chord
+                        ),
+                        "Parar e salvar",
+                        true,
+                    );
+                }
+                return;
+            }
+        }
+        if self
+            .export
+            .as_ref()
+            .is_some_and(|export| export.is_finished())
+        {
+            let report = self.export.take().expect("finished export").join();
+            let summary = match report {
+                Ok(Ok(result)) => format!(
+                    "FPS médio  {}    ·    1% low  {}\r\nPico  {}    ·    {} frames\r\nCSV salvo na pasta Benchmarks.",
+                    metric(Some(result.average_fps), 1, ""),
+                    metric(Some(result.low_fps), 1, ""),
+                    metric(Some(result.peak_ms), 2, " ms"),
+                    result.samples,
+                ),
+                Ok(Err(error)) => format!("Falha ao salvar. {error}"),
+                Err(_) => "O benchmark não pôde ser salvo.".to_owned(),
+            };
+            panel.benchmark_summary(&summary);
+        }
+        if !panel.benchmark_visible() {
+            return;
+        }
+        if self.export.is_some() {
+            panel.benchmark_status(
+                "Salvando a sessão",
+                "Gerando o CSV com os tempos de frame.",
+                "Salvando…",
+                false,
+            );
+        } else if capture.is_some() && !stopped && !demo {
+            panel.benchmark_status(
+                "Pronto para gravar",
+                &format!("{chord} inicia ou para a sessão."),
+                "Iniciar gravação",
+                true,
+            );
+        } else {
+            panel.benchmark_status(
+                "Pronto para gravar",
+                "Selecione um jogo para começar.",
+                "Iniciar gravação",
+                false,
+            );
+        }
+    }
+}
+
+fn benchmark_directory() -> io::Result<PathBuf> {
+    preferences::path("Benchmarks").ok_or_else(|| io::Error::other("LOCALAPPDATA indisponível"))
+}
+
+fn open_benchmarks(window: HWND) -> io::Result<()> {
+    let directory = benchmark_directory()?;
+    std::fs::create_dir_all(&directory)?;
+    let path: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+    let result =
+        unsafe { ShellExecuteW(window, null(), path.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    if result as isize <= 32 {
+        return Err(io::Error::other("O Windows não abriu a pasta Benchmarks."));
     }
     Ok(())
 }
@@ -1265,192 +1517,274 @@ fn metric(value: Option<f64>, precision: usize, unit: &str) -> String {
     )
 }
 
-fn memory_usage(used: Option<f64>, total: Option<f64>) -> String {
-    format!("{}/{} GiB", metric(used, 1, ""), metric(total, 1, ""))
-}
-
 fn draw(dc: HDC, view: &View, fonts: &FontCache) {
     let canvas = Canvas {
         dc,
         dpi: view.dpi,
         fonts: Some(fonts),
     };
-    let accent = view.appearance.accent();
-    let theme = view.appearance.palette();
-    let (width, height) = view.appearance.dimensions();
-    let horizontal = view.appearance.layout != 0;
+    let appearance = view.appearance;
+    let accent = appearance.accent();
+    let theme = appearance.palette();
+    let (width, height) = appearance.dimensions();
+    let grid = appearance.grid();
+    let dashboard = appearance.layout == 2;
+    let frames = view.frames.as_ref();
+    let history = frames.map_or(&[][..], |frame| frame.history.as_slice());
+    let peak = history.iter().copied().max_by(f64::total_cmp);
     canvas.fill(0, 0, width, height, theme.background);
-    canvas.round((14, 17, 8, 8), 8, accent);
-    canvas.text((29, 12, 100), 14, 700, theme.text, "Pulso");
-    if view.appearance.show_low {
-        let low = metric(view.frames.as_ref().and_then(|f| f.low_fps), 0, " FPS");
-        canvas.text(
-            (width - 142, 13, 128),
-            12,
-            600,
-            theme.muted,
-            &format!("1% low  {low}"),
-        );
-    }
-    let status = if view.demo {
-        "Demonstração · dados simulados"
+    canvas.round(
+        (grid.margin, if dashboard { 23 } else { 17 }, 8, 8),
+        8,
+        if view.recording {
+            rgb(255, 110, 130)
+        } else {
+            accent
+        },
+    );
+    canvas.text(
+        (grid.margin + 15, if dashboard { 14 } else { 12 }, 110),
+        if dashboard { 25 } else { 14 },
+        700,
+        theme.text,
+        "Pulso",
+    );
+    let status = if view.recording {
+        "Gravando benchmark"
+    } else if view.demo {
+        "Dados de demonstração"
     } else {
         &view.status
     };
-    if horizontal {
-        canvas.text((88, 14, width - 246), 11, 400, theme.muted, status);
-        draw_horizontal(&canvas, view);
+    let low = if appearance.show_low {
+        format!(
+            "1% low  {}",
+            metric(frames.and_then(|frame| frame.low_fps), 0, " FPS")
+        )
     } else {
-        draw_vertical(&canvas, view);
-        canvas.text((14, 314, 302), 11, 400, theme.muted, status);
+        String::new()
+    };
+    if dashboard {
+        canvas.text(
+            (grid.margin + 15, 49, width - 270),
+            14,
+            500,
+            theme.muted,
+            if view.game_name.is_empty() {
+                status
+            } else {
+                &view.game_name
+            },
+        );
+        canvas.text(
+            (width - 249, 20, 218),
+            14,
+            600,
+            if view.recording { accent } else { theme.muted },
+            status,
+        );
+        canvas.text((width - 249, 48, 218), 14, 600, theme.text, &low);
+        if appearance.metrics.shows(Metric::Frame) {
+            canvas.round((22, 80, width - 44, 142), 18, theme.card);
+            canvas.text(
+                (39, 92, width - 310),
+                16,
+                600,
+                theme.text,
+                "Tempo de frame · histórico recente",
+            );
+            let detail = format!("Pico  {}", metric(peak, 2, " ms"));
+            canvas.text((width - 247, 94, 205), 14, 600, theme.muted, &detail);
+            canvas.chart((39, 132, width - 78, 65), history, accent, theme.line);
+        }
+    } else {
+        let low_width = if low.is_empty() { 0 } else { 109 };
+        canvas.text(
+            (width - grid.margin - low_width, 13, low_width),
+            11,
+            600,
+            theme.muted,
+            &low,
+        );
+        if width - low_width > 160 {
+            canvas.text(
+                (80, 13, width - low_width - 94),
+                11,
+                500,
+                theme.muted,
+                status,
+            );
+        }
+    }
+
+    for (index, field) in appearance.metrics.visible().enumerate() {
+        let index = index as i32;
+        let x = grid.margin + (index % grid.columns) * (grid.card_width + grid.gap);
+        let y = grid.top + (index / grid.columns) * (grid.card_height + grid.gap);
+        canvas.round(
+            (x, y, grid.card_width, grid.card_height),
+            if dashboard { 18 } else { 12 },
+            theme.card,
+        );
+
+        let h = &view.hardware;
+        let cpu = view.cpu_name.as_deref().unwrap_or("CPU");
+        let gpu = if h.gpu_name.is_empty() {
+            "GPU"
+        } else {
+            &h.gpu_name
+        };
+        let (label, value, detail) = match field {
+            Metric::Fps => (
+                "FPS",
+                metric(frames.and_then(|frame| frame.fps), 0, ""),
+                frames
+                    .and_then(|frame| frame.api)
+                    .map_or("API —", GraphicsApi::label)
+                    .to_owned(),
+            ),
+            Metric::Frame => (
+                "Tempo do frame",
+                metric(frames.and_then(|frame| frame.frame_ms), 2, " ms"),
+                format!("Pico recente  {}", metric(peak, 2, " ms")),
+            ),
+            Metric::Cpu => (
+                cpu,
+                metric(view.cpu_percent, 0, "%"),
+                metric(h.cpu_watts, 1, " W"),
+            ),
+            Metric::Gpu => (
+                gpu,
+                metric(h.gpu_percent, 0, "%"),
+                metric(h.gpu_watts, 1, " W"),
+            ),
+            Metric::Ram => (
+                "RAM",
+                metric(view.ram_gib, 1, " GiB"),
+                format!("Total  {}", metric(view.ram_total_gib, 1, " GiB")),
+            ),
+            Metric::Vram => (
+                "VRAM",
+                metric(h.vram_gib, 1, " GiB"),
+                format!("Total  {}", metric(h.vram_total_gib, 1, " GiB")),
+            ),
+            Metric::CpuTemperature => (
+                "Temperatura da CPU",
+                metric(h.cpu_temperature, 0, " °C"),
+                cpu.to_owned(),
+            ),
+            Metric::GpuTemperature => (
+                "Temperatura da GPU",
+                metric(h.gpu_temperature, 0, " °C"),
+                gpu.to_owned(),
+            ),
+        };
+        let inner = if dashboard { 17 } else { 10 };
+        let left = x + inner;
+        let text_width = grid.card_width - 2 * inner;
+        if field == Metric::Fps {
+            let badge = x + grid.card_width - inner - 56;
+            canvas.round((badge, y + 9, 56, 21), 9, theme.line);
+            canvas.text((badge + 7, y + 11, 45), 11, 600, theme.text, &detail);
+        }
+        canvas.text(
+            (left, y + if dashboard { 11 } else { 7 }, text_width),
+            if dashboard { 15 } else { 11 },
+            600,
+            theme.muted,
+            label,
+        );
+        canvas.text(
+            (left, y + if dashboard { 32 } else { 23 }, text_width),
+            if dashboard { 34 } else { 22 },
+            700,
+            if field == Metric::Fps {
+                accent
+            } else {
+                theme.text
+            },
+            &value,
+        );
+        if field == Metric::Frame && !dashboard {
+            canvas.chart((left, y + 57, text_width, 12), history, accent, theme.line);
+        } else if field != Metric::Fps {
+            canvas.text(
+                (left, y + if dashboard { 77 } else { 55 }, text_width),
+                if dashboard { 15 } else { 11 },
+                500,
+                theme.muted,
+                &detail,
+            );
+        }
     }
 }
 
-fn draw_vertical(canvas: &Canvas<'_>, view: &View) {
-    let accent = view.appearance.accent();
-    let theme = view.appearance.palette();
-    let h = &view.hardware;
-    let frames = view.frames.as_ref();
-    canvas.round((14, 40, 146, 72), 14, theme.card);
-    canvas.round((170, 40, 146, 72), 14, theme.card);
-    canvas.text((26, 48, 123), 11, 600, theme.muted, "FPS");
-    canvas.text((182, 48, 122), 11, 600, theme.muted, "TEMPO DO FRAME");
-    canvas.text(
-        (25, 62, 76),
-        30,
-        600,
-        accent,
-        &metric(frames.and_then(|f| f.fps), 0, ""),
-    );
-    canvas.round((104, 72, 45, 19), 8, theme.line);
-    canvas.text(
-        (110, 74, 36),
-        11,
-        600,
-        theme.text,
-        frames
-            .and_then(|f| f.api)
-            .map_or("API —", GraphicsApi::label),
-    );
-    canvas.text(
-        (181, 65, 125),
-        24,
-        600,
-        theme.text,
-        &metric(frames.and_then(|f| f.frame_ms), 2, " ms"),
-    );
-
-    canvas.chart(
-        (24, 120, 282, 25),
-        frames.map_or(&[], |frames| &frames.history),
-        accent,
-        theme.line,
-    );
-    let gpu_name = if h.gpu_name.is_empty() {
-        "GPU"
-    } else {
-        &h.gpu_name
+pub(crate) fn draw_preview(dc: HDC, bounds: RECT, appearance: Appearance) {
+    let (width, height) = appearance.dimensions();
+    let max_dpi =
+        ((bounds.right - bounds.left) * 96 / width).min((bounds.bottom - bounds.top) * 96 / height);
+    let max_scale = crate::appearance::SCALES.last().expect("overlay scales").1;
+    let dpi = appearance.scaled_dpi(max_dpi * 100 / max_scale);
+    if dpi < 1 {
+        return;
+    }
+    let width = scale(width, dpi);
+    let height = scale(height, dpi);
+    let Some(buffer) = BackBuffer::new(dc, width, height) else {
+        return;
     };
-    for (y, label, load, watts) in [
-        (
-            156,
-            view.cpu_name.as_deref().unwrap_or("CPU"),
-            view.cpu_percent,
-            h.cpu_watts,
-        ),
-        (206, gpu_name, h.gpu_percent, h.gpu_watts),
-    ] {
-        canvas.round((14, y, 302, 44), 12, theme.card);
-        canvas.text((24, y + 3, 280), 13, 600, theme.muted, label);
-        let value = format!("{}  ·  {}", metric(load, 0, "%"), metric(watts, 1, " W"));
-        canvas.text((24, y + 20, 280), 14, 600, theme.text, &value);
-    }
-    for (x, label, value) in [
-        (14, "RAM", memory_usage(view.ram_gib, view.ram_total_gib)),
-        (170, "VRAM", memory_usage(h.vram_gib, h.vram_total_gib)),
-    ] {
-        canvas.round((x, 256, 146, 48), 12, theme.card);
-        canvas.text((x + 10, 260, 130), 11, 600, theme.muted, label);
-        canvas.text((x + 10, 276, 130), 14, 600, theme.text, &value);
-    }
-}
-
-fn draw_horizontal(canvas: &Canvas<'_>, view: &View) {
-    let accent = view.appearance.accent();
-    let theme = view.appearance.palette();
-    let h = &view.hardware;
-    let frames = view.frames.as_ref();
-    for (x, width) in [
-        (14, 112),
-        (134, 160),
-        (302, 174),
-        (484, 174),
-        (666, 112),
-        (786, 116),
-    ] {
-        canvas.round((x, 40, width, 86), 14, theme.card);
-    }
-
-    canvas.text((25, 50, 40), 11, 600, theme.muted, "FPS");
-    canvas.round((69, 48, 46, 19), 8, theme.line);
-    canvas.text(
-        (74, 50, 37),
-        11,
-        600,
-        theme.text,
-        frames
-            .and_then(|f| f.api)
-            .map_or("API —", GraphicsApi::label),
-    );
-    canvas.text(
-        (24, 72, 92),
-        31,
-        600,
-        accent,
-        &metric(frames.and_then(|f| f.fps), 0, ""),
-    );
-
-    canvas.text((145, 50, 138), 11, 600, theme.muted, "TEMPO DO FRAME");
-    canvas.text(
-        (145, 66, 138),
-        22,
-        600,
-        theme.text,
-        &metric(frames.and_then(|f| f.frame_ms), 2, " ms"),
-    );
-    canvas.chart(
-        (145, 100, 138, 16),
-        frames.map_or(&[], |f| &f.history),
-        accent,
-        theme.line,
-    );
-
-    let gpu_name = if h.gpu_name.is_empty() {
-        "GPU"
-    } else {
-        &h.gpu_name
+    let mut view = View {
+        appearance,
+        dpi,
+        demo: true,
+        ..View::default()
     };
-    for (x, name, load, watts) in [
-        (
-            313,
-            view.cpu_name.as_deref().unwrap_or("CPU"),
-            view.cpu_percent,
-            h.cpu_watts,
-        ),
-        (495, gpu_name, h.gpu_percent, h.gpu_watts),
-    ] {
-        canvas.text((x, 49, 151), 11, 600, theme.muted, name);
-        canvas.text((x, 67, 151), 24, 600, theme.text, &metric(load, 0, "%"));
-        canvas.text((x, 101, 151), 12, 500, theme.muted, &metric(watts, 1, " W"));
-    }
-    for (x, label, used, total) in [
-        (677, "RAM", view.ram_gib, view.ram_total_gib),
-        (797, "VRAM", h.vram_gib, h.vram_total_gib),
-    ] {
-        canvas.text((x, 49, 92), 11, 600, theme.muted, label);
-        canvas.text((x, 70, 92), 18, 600, theme.text, &metric(used, 1, " GiB"));
-        let capacity = format!("de {}", metric(total, 1, " GiB"));
-        canvas.text((x, 101, 92), 12, 500, theme.muted, &capacity);
+    update_demo(&mut view, 1.0);
+    let fonts = FontCache {
+        family: appearance.family(),
+        dpi,
+        fonts: RefCell::default(),
+    };
+    draw(buffer.dc, &view, &fonts);
+    unsafe {
+        let saved = SaveDC(dc);
+        let x = bounds.left + (bounds.right - bounds.left - width) / 2;
+        let y = bounds.top + (bounds.bottom - bounds.top - height) / 2;
+        let region = CreateRoundRectRgn(
+            x,
+            y,
+            x + width + 1,
+            y + height + 1,
+            scale(CORNER, dpi),
+            scale(CORNER, dpi),
+        );
+        if saved != 0 && !region.is_null() {
+            ExtSelectClipRgn(dc, region, RGN_AND);
+        }
+        AlphaBlend(
+            dc,
+            x,
+            y,
+            width,
+            height,
+            buffer.dc,
+            0,
+            0,
+            width,
+            height,
+            BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: appearance.alpha(),
+                AlphaFormat: 0,
+            },
+        );
+        if saved != 0 {
+            RestoreDC(dc, saved);
+        }
+        if !region.is_null() {
+            DeleteObject(region);
+        }
     }
 }
 
@@ -1476,6 +1810,8 @@ fn update_demo(view: &mut View, seconds: f64) {
     view.ram_gib = Some(11.2);
     view.ram_total_gib = Some(32.0);
     view.hardware.cpu_watts = Some(46.2);
+    view.hardware.cpu_temperature = Some(62.0);
+    view.hardware.gpu_temperature = Some(57.0);
     view.hardware.gpu_percent = Some(92.0 + seconds.cos() * 4.0);
     view.hardware.gpu_watts = Some(175.1);
     view.hardware.vram_gib = Some(6.2);
