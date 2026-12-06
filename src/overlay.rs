@@ -1,4 +1,5 @@
 use crate::appearance::Appearance;
+use crate::displays;
 use crate::frames::{FrameStats, Frames, GraphicsApi, HISTORY, read_capture};
 use crate::hotkeys::{Chord, EXIT, Hotkeys, SELECT, TOGGLE};
 use crate::league::{LeagueFollow, LeagueProcess};
@@ -33,9 +34,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const WIDTH: i32 = 330;
-const HEIGHT: i32 = 334;
 const CORNER: i32 = 18;
+const INSET: i32 = 14;
+const DISPLAYS_CHANGED: u32 = WM_APP + 5;
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -316,7 +317,10 @@ pub fn run() -> Result<(), String> {
     });
     let window = create_window(&view)?;
     let _window_guard = WindowGuard(window);
-    let mut panel = Panel::open(appearance, start_hidden)?;
+    let monitor_id = preferences::read("monitor.txt").trim().to_owned();
+    let mut monitor = displays::preferred(&monitor_id);
+    let mut panel = Panel::open(appearance, start_hidden, monitor_id)?;
+    panel.set_monitor_label(monitor.as_ref());
     let mut profiles = Profiles::load();
     let mut gpu_id = preferences::read("gpu.txt").trim().to_owned();
     panel.set_gpus(&[], &gpu_id, "");
@@ -346,6 +350,7 @@ pub fn run() -> Result<(), String> {
         false,
         enabled,
         false,
+        monitor.is_some(),
         &view.borrow(),
     );
 
@@ -460,6 +465,16 @@ pub fn run() -> Result<(), String> {
                         message(&format!(
                             "Não foi possível alterar a inicialização. {error}"
                         ));
+                    }
+                }
+                panel::MONITOR_CHANGED | DISPLAYS_CHANGED => {
+                    let id = panel.monitor_id();
+                    monitor = displays::preferred(&id);
+                    panel.set_monitor_label(monitor.as_ref());
+                    if event.message == panel::MONITOR_CHANGED
+                        && let Err(error) = preferences::write("monitor.txt", &id)
+                    {
+                        message(&format!("Não foi possível salvar o monitor. {error}"));
                     }
                 }
                 panel::ACTION => {
@@ -652,6 +667,7 @@ pub fn run() -> Result<(), String> {
                     capture
                         .as_ref()
                         .is_some_and(|capture| focused_pid == Some(capture.pid)),
+                    monitor.is_some(),
                     &view,
                 );
             }
@@ -661,7 +677,9 @@ pub fn run() -> Result<(), String> {
             let corner = profiles.corner(profile, appearance.corner);
             panel.position_context(corner, profile.is_some());
             let target = focused.filter(|(_, pid)| capture.as_ref().is_some_and(|c| c.pid == *pid));
-            let position = if demo {
+            let position = if let Some(monitor) = &monitor {
+                (demo || capture.is_some() && !stopped).then_some((monitor.work_area, monitor.dpi))
+            } else if demo {
                 let mut desktop: RECT = zeroed();
                 (SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut desktop as *mut RECT).cast(), 0)
                     != 0)
@@ -676,21 +694,18 @@ pub fn run() -> Result<(), String> {
                 }
                 continue;
             };
-            let dpi = appearance.scaled_dpi(if dpi == 0 { 96 } else { dpi as i32 });
+            let (logical_width, logical_height) = appearance.dimensions();
+            let mut dpi = appearance.scaled_dpi(if dpi == 0 { 96 } else { dpi as i32 });
+            if appearance.layout != 0 {
+                dpi = dpi
+                    .min((area.right - area.left) * 96 / (logical_width + 2 * INSET))
+                    .min((area.bottom - area.top) * 96 / (logical_height + 2 * INSET))
+                    .max(1);
+            }
             view.borrow_mut().dpi = dpi;
-            let width = scale(WIDTH, dpi);
-            let height = scale(HEIGHT, dpi);
-            let inset = scale(14, dpi);
-            let left = if corner % 2 == 0 {
-                (area.right - width - inset).max(area.left)
-            } else {
-                area.left + inset
-            };
-            let top = if corner < 2 {
-                area.top + inset
-            } else {
-                (area.bottom - height - inset).max(area.top)
-            };
+            let width = scale(logical_width, dpi);
+            let height = scale(logical_height, dpi);
+            let (left, top) = overlay_origin(area, width, height, scale(INSET, dpi), corner);
             let next = (left, top, width, height);
             let target_window = target.map_or(null_mut(), |(window, _)| window);
             if location != Some(next)
@@ -734,6 +749,7 @@ fn update_panel(
     following_league: bool,
     enabled: bool,
     game_focused: bool,
+    fixed_monitor: bool,
     view: &View,
 ) {
     let waiting_for_league = following_league && capture.is_none();
@@ -750,6 +766,8 @@ fn update_panel(
     };
     let detail = if dependencies_missing {
         "Clique em Preparar para instalar as dependências."
+    } else if waiting_for_league && fixed_monitor {
+        "Entre na partida para iniciar a captura."
     } else if waiting_for_league {
         "Abra a partida em modo Sem bordas para exibir o overlay."
     } else if stopped && following_league && view.status == "Captura encerrada" {
@@ -758,9 +776,9 @@ fn update_panel(
         &view.status
     } else if !demo && capture.is_none() {
         "Abra o jogo e clique em Escolher janela."
-    } else if enabled && !demo && !game_focused && view.frames.is_none() {
+    } else if enabled && !demo && !fixed_monitor && !game_focused && view.frames.is_none() {
         "Janela selecionada · volte ao jogo para ver o overlay."
-    } else if following_league && enabled && view.frames.is_some() {
+    } else if following_league && enabled && !fixed_monitor && view.frames.is_some() {
         "Partida detectada · se o overlay sumir, use Sem bordas."
     } else if enabled {
         &view.status
@@ -853,6 +871,7 @@ impl Drop for WindowGuard {
 }
 
 fn create_window(view: &RefCell<View>) -> Result<HWND, String> {
+    let (width, height) = view.borrow().appearance.dimensions();
     unsafe {
         let instance = GetModuleHandleW(null());
         let name = wide("PulsoOverlay");
@@ -871,8 +890,8 @@ fn create_window(view: &RefCell<View>) -> Result<HWND, String> {
             WS_POPUP,
             0,
             0,
-            WIDTH,
-            HEIGHT,
+            width,
+            height,
             null_mut(),
             null_mut(),
             instance,
@@ -900,6 +919,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
         match message {
             WM_ERASEBKGND => 1,
             WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+                PostMessageW(window, DISPLAYS_CHANGED, 0, 0);
+                DefWindowProcW(window, message, w, l)
+            }
             WM_CLOSE => {
                 PostQuitMessage(0);
                 0
@@ -925,6 +948,57 @@ fn scale(value: i32, dpi: i32) -> i32 {
     (value * dpi + 48) / 96
 }
 
+fn overlay_origin(area: RECT, width: i32, height: i32, inset: i32, position: usize) -> (i32, i32) {
+    let right = area.right - width;
+    let bottom = area.bottom - height;
+    let left = match position {
+        1 | 3 => area.left + inset,
+        4 | 5 => area.left + (right - area.left) / 2,
+        _ => right - inset,
+    };
+    let top = match position {
+        2 | 3 | 5 => bottom - inset,
+        _ => area.top + inset,
+    };
+    (
+        left.clamp(area.left, right.max(area.left)),
+        top.clamp(area.top, bottom.max(area.top)),
+    )
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::overlay_origin;
+    use windows_sys::Win32::Foundation::RECT;
+
+    #[test]
+    fn places_overlay_inside_work_area_of_screen_to_the_left() {
+        let area = RECT {
+            left: -1920,
+            top: -60,
+            right: 0,
+            bottom: 980,
+        };
+        assert_eq!(overlay_origin(area, 330, 334, 14, 0), (-344, -46));
+        assert_eq!(overlay_origin(area, 330, 334, 14, 3), (-1906, 632));
+        assert_eq!(overlay_origin(area, 916, 140, 14, 4), (-1418, -46));
+        assert_eq!(overlay_origin(area, 916, 140, 14, 5), (-1418, 826));
+    }
+
+    #[test]
+    fn keeps_origin_inside_an_area_smaller_than_the_overlay() {
+        let area = RECT {
+            left: -240,
+            top: -20,
+            right: 0,
+            bottom: 160,
+        };
+        for position in 0..6 {
+            assert_eq!(overlay_origin(area, 330, 334, 14, position), (-240, -20));
+        }
+    }
+}
+
 pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
@@ -943,8 +1017,9 @@ struct Surface {
 
 impl Surface {
     fn paint(&mut self, dc: HDC, view: &View) {
-        let width = scale(WIDTH, view.dpi);
-        let height = scale(HEIGHT, view.dpi);
+        let (width, height) = view.appearance.dimensions();
+        let width = scale(width, view.dpi);
+        let height = scale(height, view.dpi);
         let family = view.appearance.family();
         if self.fonts.family != family || self.fonts.dpi != view.dpi {
             self.fonts = FontCache {
@@ -1144,9 +1219,17 @@ impl Canvas<'_> {
         }
     }
 
-    fn chart(&self, history: &[f64], accent: COLORREF, line: COLORREF) {
-        self.fill(24, 146, 282, 1, line);
-        self.fill(24, 134, 282, 1, line);
+    fn chart(
+        &self,
+        bounds: (i32, i32, i32, i32),
+        history: &[f64],
+        accent: COLORREF,
+        line: COLORREF,
+    ) {
+        let (left, top, width, height) = bounds;
+        let bottom = top + height;
+        self.fill(left, bottom + 1, width, 1, line);
+        self.fill(left, top + (height + 1) / 2 + 1, width, 1, line);
         if history.len() < 2 {
             return;
         }
@@ -1154,8 +1237,8 @@ impl Canvas<'_> {
         let mut points = [POINT { x: 0, y: 0 }; HISTORY];
         let count = history.len().min(HISTORY);
         for (index, (point, value)) in points.iter_mut().zip(history).enumerate() {
-            let x = 24 + index as i32 * 281 / (count as i32 - 1);
-            let y = 145 - (value / peak * 25.0).round() as i32;
+            let x = left + index as i32 * (width - 1) / (count as i32 - 1);
+            let y = bottom - (value / peak * f64::from(height)).round() as i32;
             *point = POINT {
                 x: scale(x, self.dpi),
                 y: scale(y, self.dpi),
@@ -1192,22 +1275,40 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
     };
     let accent = view.appearance.accent();
     let theme = view.appearance.palette();
-    let h = &view.hardware;
-    let frames = view.frames.as_ref();
-    canvas.fill(0, 0, WIDTH, HEIGHT, theme.background);
+    let (width, height) = view.appearance.dimensions();
+    let horizontal = view.appearance.layout != 0;
+    canvas.fill(0, 0, width, height, theme.background);
     canvas.round((14, 17, 8, 8), 8, accent);
     canvas.text((29, 12, 100), 14, 700, theme.text, "Pulso");
     if view.appearance.show_low {
-        let low = metric(frames.and_then(|f| f.low_fps), 0, " FPS");
+        let low = metric(view.frames.as_ref().and_then(|f| f.low_fps), 0, " FPS");
         canvas.text(
-            (188, 13, 128),
+            (width - 142, 13, 128),
             12,
             600,
             theme.muted,
             &format!("1% low  {low}"),
         );
     }
+    let status = if view.demo {
+        "Demonstração · dados simulados"
+    } else {
+        &view.status
+    };
+    if horizontal {
+        canvas.text((88, 14, width - 246), 11, 400, theme.muted, status);
+        draw_horizontal(&canvas, view);
+    } else {
+        draw_vertical(&canvas, view);
+        canvas.text((14, 314, 302), 11, 400, theme.muted, status);
+    }
+}
 
+fn draw_vertical(canvas: &Canvas<'_>, view: &View) {
+    let accent = view.appearance.accent();
+    let theme = view.appearance.palette();
+    let h = &view.hardware;
+    let frames = view.frames.as_ref();
     canvas.round((14, 40, 146, 72), 14, theme.card);
     canvas.round((170, 40, 146, 72), 14, theme.card);
     canvas.text((26, 48, 123), 11, 600, theme.muted, "FPS");
@@ -1238,6 +1339,7 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
     );
 
     canvas.chart(
+        (24, 120, 282, 25),
         frames.map_or(&[], |frames| &frames.history),
         accent,
         theme.line,
@@ -1269,12 +1371,85 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         canvas.text((x + 10, 260, 130), 11, 600, theme.muted, label);
         canvas.text((x + 10, 276, 130), 14, 600, theme.text, &value);
     }
-    let status = if view.demo {
-        "Demonstração · dados simulados"
+}
+
+fn draw_horizontal(canvas: &Canvas<'_>, view: &View) {
+    let accent = view.appearance.accent();
+    let theme = view.appearance.palette();
+    let h = &view.hardware;
+    let frames = view.frames.as_ref();
+    for (x, width) in [
+        (14, 112),
+        (134, 160),
+        (302, 174),
+        (484, 174),
+        (666, 112),
+        (786, 116),
+    ] {
+        canvas.round((x, 40, width, 86), 14, theme.card);
+    }
+
+    canvas.text((25, 50, 40), 11, 600, theme.muted, "FPS");
+    canvas.round((69, 48, 46, 19), 8, theme.line);
+    canvas.text(
+        (74, 50, 37),
+        11,
+        600,
+        theme.text,
+        frames
+            .and_then(|f| f.api)
+            .map_or("API —", GraphicsApi::label),
+    );
+    canvas.text(
+        (24, 72, 92),
+        31,
+        600,
+        accent,
+        &metric(frames.and_then(|f| f.fps), 0, ""),
+    );
+
+    canvas.text((145, 50, 138), 11, 600, theme.muted, "TEMPO DO FRAME");
+    canvas.text(
+        (145, 66, 138),
+        22,
+        600,
+        theme.text,
+        &metric(frames.and_then(|f| f.frame_ms), 2, " ms"),
+    );
+    canvas.chart(
+        (145, 100, 138, 16),
+        frames.map_or(&[], |f| &f.history),
+        accent,
+        theme.line,
+    );
+
+    let gpu_name = if h.gpu_name.is_empty() {
+        "GPU"
     } else {
-        &view.status
+        &h.gpu_name
     };
-    canvas.text((14, 314, 302), 11, 400, theme.muted, status);
+    for (x, name, load, watts) in [
+        (
+            313,
+            view.cpu_name.as_deref().unwrap_or("CPU"),
+            view.cpu_percent,
+            h.cpu_watts,
+        ),
+        (495, gpu_name, h.gpu_percent, h.gpu_watts),
+    ] {
+        canvas.text((x, 49, 151), 11, 600, theme.muted, name);
+        canvas.text((x, 67, 151), 24, 600, theme.text, &metric(load, 0, "%"));
+        canvas.text((x, 101, 151), 12, 500, theme.muted, &metric(watts, 1, " W"));
+    }
+    for (x, label, used, total) in [
+        (677, "RAM", view.ram_gib, view.ram_total_gib),
+        (797, "VRAM", h.vram_gib, h.vram_total_gib),
+    ] {
+        canvas.text((x, 49, 92), 11, 600, theme.muted, label);
+        canvas.text((x, 70, 92), 18, 600, theme.text, &metric(used, 1, " GiB"));
+        let capacity = format!("de {}", metric(total, 1, " GiB"));
+        canvas.text((x, 101, 92), 12, 500, theme.muted, &capacity);
+    }
 }
 
 fn update_demo(view: &mut View, seconds: f64) {

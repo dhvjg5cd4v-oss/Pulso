@@ -69,6 +69,10 @@ pub const THEMES: [Theme; 5] = [
 
 pub const SCALES: [(&str, i32); 4] = [("85%", 85), ("100%", 100), ("115%", 115), ("130%", 130)];
 pub const OPACITIES: [(&str, u8); 4] = [("70%", 179), ("85%", 217), ("93%", 237), ("100%", 255)];
+pub const LAYOUTS: [(&str, (i32, i32)); 2] = [
+    ("Cartão vertical", (330, 334)),
+    ("Faixa horizontal", (916, 140)),
+];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Appearance {
@@ -77,6 +81,7 @@ pub struct Appearance {
     pub theme: usize,
     pub size: usize,
     pub opacity: usize,
+    pub layout: usize,
     pub corner: usize,
     pub show_low: bool,
 }
@@ -89,6 +94,7 @@ impl Default for Appearance {
             theme: 0,
             size: 1,
             opacity: 2,
+            layout: 0,
             corner: 0,
             show_low: false,
         }
@@ -111,6 +117,9 @@ impl Appearance {
     pub fn alpha(self) -> u8 {
         OPACITIES[self.opacity].1
     }
+    pub fn dimensions(self) -> (i32, i32) {
+        LAYOUTS[self.layout].1
+    }
 
     pub fn load() -> Self {
         let mut settings = Self::default();
@@ -127,6 +136,7 @@ impl Appearance {
                 "tema" if index < THEMES.len() => settings.theme = index,
                 "tamanho" if index < SCALES.len() => settings.size = index,
                 "opacidade" if index < OPACITIES.len() => settings.opacity = index,
+                "layout" if index < LAYOUTS.len() => settings.layout = index,
                 "canto" if index < preferences::CORNERS.len() => settings.corner = index,
                 "low" => settings.show_low = index == 1,
                 _ => {}
@@ -139,12 +149,13 @@ impl Appearance {
         preferences::write(
             "aparencia.ini",
             &format!(
-                "cor={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\ncanto={}\nlow={}\n",
+                "cor={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\nlayout={}\ncanto={}\nlow={}\n",
                 self.color,
                 self.font,
                 self.theme,
                 self.size,
                 self.opacity,
+                self.layout,
                 self.corner,
                 usize::from(self.show_low)
             ),

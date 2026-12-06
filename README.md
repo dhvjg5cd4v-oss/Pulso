@@ -1,4 +1,4 @@
-# Pulso 0.9
+# Pulso 0.10
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -16,7 +16,9 @@ O instalador e o ZIP portátil já incluem o PresentMon e a biblioteca do LibreH
 
 No League of Legends, **Escolher janela** identifica as opções **Partida** e **Cliente**. Se você selecionar o cliente no lobby, o Pulso aguarda e passa a capturar o executável da partida quando ele entra em foco. Para exibir o overlay, use **Esc → Vídeo → Modo de janela → Sem bordas** dentro do jogo.
 
-**Ctrl + Shift + F10** mostra ou oculta o overlay. **Ctrl + Shift + F11** encerra o Pulso. Esses são os atalhos padrão. Para mudar um deles, clique na combinação correspondente no painel e pressione o novo atalho. Use Ctrl, Alt ou Shift junto com uma letra, um número ou uma tecla de função (exceto F12, reservada pelo Windows). **Restaurar atalhos** reaplica os padrões. O overlay some enquanto outro programa estiver em foco.
+**Ctrl + Shift + F10** mostra ou oculta o overlay. **Ctrl + Shift + F11** encerra o Pulso. Esses são os atalhos padrão. Para mudar um deles, clique na combinação correspondente no painel e pressione o novo atalho. Use Ctrl, Alt ou Shift junto com uma letra, um número ou uma tecla de função (exceto F12, reservada pelo Windows). **Restaurar atalhos** reaplica os padrões.
+
+Para jogar em uma tela e ver as métricas na outra, configure **Estender** em **Configurações → Sistema → Tela** no Windows e escolha a tela no botão **Monitor** do Pulso. O overlay fica visível durante a captura mesmo quando o jogo perde o foco. **Monitor → Janela do jogo** faz o overlay acompanhar o jogo enquanto ele está em foco. O Pulso salva a tela escolhida e usa a janela do jogo se ela estiver desconectada.
 
 Minimizar a janela, clicar em **Recolher** ou fechar pelo **X** mantém o Pulso em execução na área de notificação. Clique no ícone do Pulso para reabrir a janela. Procure na seta de ícones ocultos se o Windows agrupar o ícone. O menu do botão direito oferece opções para abrir o painel, alternar o overlay ou encerrar. `Demonstracao.cmd` abre o painel com dados simulados para ver o visual sem um jogo e sem baixar dependências.
 
@@ -24,10 +26,11 @@ Se o painel indicar que a captura parou, selecione novamente o jogo com **Ctrl +
 
 ## Aparência e atualizações
 
-Os menus de Aparência, GPU e da área de notificação têm tema escuro. As opções ativas ficam marcadas, e os temas e as cores têm amostras no menu.
+Os menus de Aparência, GPU, Monitor e da área de notificação têm tema escuro. As opções ativas ficam marcadas, e os temas e as cores têm amostras no menu.
 
 - Em **Aparência**, escolha entre cinco temas de fundo do overlay, oito cores de destaque e cinco fontes. Você também pode ajustar o tamanho e a opacidade.
-- Em **Aparência → Posição neste jogo**, escolha um dos quatro cantos. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.
+- **Aparência → Layout → Faixa horizontal** distribui FPS, tempo de frame, CPU, GPU, RAM e VRAM em cartões lado a lado. **Cartão vertical** empilha as métricas.
+- Em **Aparência → Posição neste jogo**, escolha um canto ou centralize o overlay no topo ou no rodapé. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.
 - **Aparência → Mostrar 1% low** adiciona uma leitura opcional calculada pela média dos tempos dos 1% de frames mais lentos dos últimos 30 segundos. A leitura começa após pelo menos 5 segundos e 120 amostras.
 - **Aparência → Iniciar com o Windows** abre o Pulso recolhido na área de notificação ao entrar na conta atual. Se você mover o executável para outra pasta, desative e ative a opção novamente para atualizar o caminho.
 - Em **Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. Os componentes incluídos recebem as versões do pacote, e as preferências são preservadas.

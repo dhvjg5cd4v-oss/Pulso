@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod appearance;
+#[cfg(windows)]
+mod displays;
 #[cfg(any(windows, test))]
 mod frames;
 #[cfg(windows)]

@@ -3,11 +3,13 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-pub const CORNERS: [&str; 4] = [
+pub const CORNERS: [&str; 6] = [
     "Superior direito",
     "Superior esquerdo",
     "Inferior direito",
     "Inferior esquerdo",
+    "Superior central",
+    "Inferior central",
 ];
 
 pub fn path(file: &str) -> Option<PathBuf> {

@@ -1,4 +1,5 @@
-use crate::appearance::{Appearance, COLORS, FONTS, OPACITIES, SCALES, THEMES};
+use crate::appearance::{Appearance, COLORS, FONTS, LAYOUTS, OPACITIES, SCALES, THEMES};
+use crate::displays::{self, Display};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
 use crate::overlay::{BACK, CARD, Canvas, LINE, MUTED, WHITE, message, rgb, wide};
@@ -23,6 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const ACTION: u32 = WM_APP + 1;
 pub const SELECT_WINDOW: u32 = WM_APP + 3;
+pub const MONITOR_CHANGED: u32 = WM_APP + 4;
 pub const TOGGLE: usize = 101;
 pub const QUIT: usize = 102;
 pub const PREPARE: usize = 103;
@@ -42,9 +44,11 @@ const OPACITY_BASE: usize = 340;
 pub const CORNER_BASE: usize = 350;
 const LOW: usize = 360;
 pub const STARTUP: usize = 361;
+const LAYOUT_BASE: usize = 370;
 pub const GPU_BASE: usize = 400;
 const GPU_MENU: usize = 114;
 const CHOOSE_WINDOW: usize = 115;
+const MONITOR_MENU: usize = 116;
 const STATUS: usize = 201;
 const DETAIL: usize = 202;
 const CPU_DETAIL: usize = 203;
@@ -85,6 +89,7 @@ impl Item {
                     | RESET_SHORTCUTS
                     | GPU_MENU
                     | CHOOSE_WINDOW
+                    | MONITOR_MENU
             )
     }
 
@@ -113,6 +118,12 @@ const ITEMS: &[Item] = &[
     Item::new(APPEARANCE, "Aparência", (24, 349, 131, 36), 4),
     Item::new(UPDATE, "Buscar atualizações", (167, 349, 197, 36), 4),
     Item::new(GPU_MENU, "GPU: automática", (24, 398, 238, 32), 4),
+    Item::new(
+        MONITOR_MENU,
+        "Monitor · janela do jogo",
+        (274, 398, 286, 32),
+        4,
+    ),
     Item::new(PREPARE, "Preparar", (24, 450, 100, 37), 4),
     Item::new(TOGGLE, "Ocultar overlay", (144, 450, 143, 37), 4),
     Item::new(HIDE, "Recolher", (299, 450, 135, 37), 4),
@@ -128,6 +139,7 @@ struct State {
     per_game: Cell<bool>,
     gpu_choices: RefCell<Vec<(String, String)>>,
     gpu_id: RefCell<String>,
+    monitor_id: RefCell<String>,
     popup: RefCell<Option<Popup>>,
     background: HBRUSH,
     card: HBRUSH,
@@ -237,7 +249,11 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn open(appearance: Appearance, start_hidden: bool) -> Result<Self, String> {
+    pub fn open(
+        appearance: Appearance,
+        start_hidden: bool,
+        monitor_id: String,
+    ) -> Result<Self, String> {
         unsafe {
             let instance = GetModuleHandleW(null());
             let name = wide("PulsoControlPanel");
@@ -255,6 +271,7 @@ impl Panel {
                 per_game: Cell::new(false),
                 gpu_choices: RefCell::new(Vec::new()),
                 gpu_id: RefCell::new(String::new()),
+                monitor_id: RefCell::new(monitor_id),
                 popup: RefCell::new(None),
                 background: CreateSolidBrush(BACK),
                 card: CreateSolidBrush(CARD),
@@ -424,6 +441,19 @@ impl Panel {
         self.state.per_game.set(per_game);
     }
 
+    pub fn monitor_id(&self) -> String {
+        self.state.monitor_id.borrow().clone()
+    }
+
+    pub fn set_monitor_label(&self, monitor: Option<&Display>) {
+        let label = match monitor {
+            Some(monitor) => format!("Monitor · {}", monitor.title()),
+            None if self.state.monitor_id.borrow().is_empty() => "Monitor · janela do jogo".into(),
+            None => "Monitor · tela indisponível".into(),
+        };
+        self.update_text(MONITOR_MENU, &label);
+    }
+
     pub fn set_gpus(&self, devices: &[(String, String)], selected: &str, source: &str) {
         let mut choices = self.state.gpu_choices.borrow_mut();
         if !source.is_empty() && choices.as_slice() != devices {
@@ -527,6 +557,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     gpu_menu(window, state);
                 } else if id == CHOOSE_WINDOW {
                     window_menu(window, state);
+                } else if id == MONITOR_MENU {
+                    monitor_menu(window, state);
                 } else if shortcut_action(id).is_some()
                     || matches!(
                         id,
@@ -713,6 +745,7 @@ pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
         (THEME_BASE, THEMES.len(), &mut appearance.theme),
         (SIZE_BASE, SCALES.len(), &mut appearance.size),
         (OPACITY_BASE, OPACITIES.len(), &mut appearance.opacity),
+        (LAYOUT_BASE, LAYOUTS.len(), &mut appearance.layout),
     ] {
         if (base..base + length).contains(&id) {
             *value = id - base;
@@ -732,6 +765,12 @@ fn appearance_menu(window: HWND, state: &State) {
         return;
     };
     menu.heading("APARÊNCIA", 320);
+    menu.category(
+        "Layout",
+        LAYOUT_BASE,
+        LAYOUTS.iter().map(|(name, _)| (*name, None)),
+        appearance.layout,
+    );
     menu.category(
         "Tema do overlay",
         THEME_BASE,
@@ -840,6 +879,60 @@ fn window_menu(window: HWND, state: &State) {
                 choice.window as isize,
             );
         }
+    }
+}
+
+fn monitor_menu(window: HWND, state: &State) {
+    let Some(mut menu) = Popup::new(window, state.appearance.get()) else {
+        return;
+    };
+    let displays = displays::active();
+    let preferred = state.monitor_id.borrow().clone();
+    let available = displays.iter().any(|display| display.id == preferred);
+    menu.heading("MONITOR DO OVERLAY", 320);
+    menu.option(
+        1,
+        "Janela do jogo",
+        "Segue o jogo em foco",
+        320,
+        preferred.is_empty(),
+    );
+    for (index, display) in displays.iter().enumerate() {
+        let detail = format!(
+            "{} × {}{}",
+            display.bounds.right - display.bounds.left,
+            display.bounds.bottom - display.bounds.top,
+            if display.primary { " · principal" } else { "" },
+        );
+        menu.option(
+            index + 2,
+            &display.title(),
+            &detail,
+            320,
+            display.id == preferred,
+        );
+    }
+    if !preferred.is_empty() && !available {
+        menu.option(
+            0,
+            "Tela salva indisponível",
+            "Usando a janela do jogo",
+            320,
+            false,
+        );
+    }
+    let selected = track_button_menu(window, state, MONITOR_MENU, menu);
+    let device = if selected == 1 {
+        Some(String::new())
+    } else {
+        selected
+            .checked_sub(2)
+            .and_then(|index| displays.get(index))
+            .map(|display| display.id.clone())
+    };
+    if let Some(device) = device {
+        state.monitor_id.replace(device);
+        unsafe { PostMessageW(window, MONITOR_CHANGED, 0, 0) };
     }
 }
 
