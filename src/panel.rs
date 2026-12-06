@@ -4,6 +4,7 @@ use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
 use crate::metrics::{METRICS, Metrics};
 use crate::overlay::{BACK, CARD, Canvas, MUTED, WHITE, draw_preview, message, rgb, wide};
+use crate::ui_paint::{GdiPlus, Paint};
 use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
 use std::cell::{Cell, RefCell};
@@ -15,11 +16,15 @@ use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWin
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
+use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED, ODT_MENU,
+    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
+    ODT_MENU,
 };
 use windows_sys::Win32::UI::HiDpi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -81,6 +86,17 @@ const WIDTH: i32 = 664;
 const HEIGHT: i32 = 416;
 const SIDEBAR_WIDTH: i32 = 152;
 const SIDEBAR: COLORREF = rgb(13, 17, 23);
+const ACTION_LEFT: i32 = 192;
+const ACTION_RIGHT: i32 = 413;
+const ACTION_WIDTH: i32 = 209;
+const BUTTON_HEIGHT: i32 = 36;
+const COMPACT_HEIGHT: i32 = 32;
+const BUTTON_RADIUS: i32 = 7;
+const CARD_RADIUS: i32 = 11;
+const BRAND_TOP: i32 = 20;
+const BRAND_HEIGHT: i32 = 36;
+const LOGO_SIZE: i32 = 24;
+const BORDER: COLORREF = rgb(46, 58, 73);
 const BUTTON: COLORREF = rgb(39, 50, 63);
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 
@@ -116,7 +132,7 @@ impl Page {
             Self::Metrics => &[(174, 75, 466, 315)],
             Self::Benchmark => &[(174, 75, 466, 142), (174, 232, 466, 156)],
             Self::Shortcuts => &[(174, 75, 466, 297)],
-            Self::System => &[(174, 75, 466, 132), (174, 222, 466, 150)],
+            Self::System => &[(174, 75, 466, 131), (174, 222, 466, 106)],
         }
     }
 }
@@ -139,6 +155,10 @@ impl Item {
         }
     }
 
+    const fn action(id: usize, text: &'static str, x: i32, y: i32) -> Self {
+        Self::new(id, text, (x, y, ACTION_WIDTH, BUTTON_HEIGHT), 4)
+    }
+
     fn is_button(self) -> bool {
         self.font == 4
     }
@@ -149,14 +169,18 @@ impl Item {
 }
 
 const SHELL_ITEMS: &[Item] = &[
-    Item::new(0, "Pulso", (54, 23, 82, 30), 2),
-    Item::new(NAV_OVERVIEW, "Visão geral", (12, 76, 128, 37), 4),
-    Item::new(NAV_APPEARANCE, "Aparência", (12, 119, 128, 37), 4),
-    Item::new(NAV_METRICS, "Métricas", (12, 162, 128, 37), 4),
-    Item::new(NAV_BENCHMARK, "Benchmark", (12, 205, 128, 37), 4),
-    Item::new(NAV_SHORTCUTS, "Atalhos", (12, 248, 128, 37), 4),
-    Item::new(NAV_SYSTEM, "Sistema", (12, 291, 128, 37), 4),
-    Item::new(HIDE, "Recolher", (12, 340, 128, 36), 4),
+    Item::new(NAV_OVERVIEW, "Visão geral", (12, 76, 128, BUTTON_HEIGHT), 4),
+    Item::new(
+        NAV_APPEARANCE,
+        "Aparência",
+        (12, 119, 128, BUTTON_HEIGHT),
+        4,
+    ),
+    Item::new(NAV_METRICS, "Métricas", (12, 162, 128, BUTTON_HEIGHT), 4),
+    Item::new(NAV_BENCHMARK, "Benchmark", (12, 205, 128, BUTTON_HEIGHT), 4),
+    Item::new(NAV_SHORTCUTS, "Atalhos", (12, 248, 128, BUTTON_HEIGHT), 4),
+    Item::new(NAV_SYSTEM, "Sistema", (12, 291, 128, BUTTON_HEIGHT), 4),
+    Item::new(HIDE, "Recolher", (12, 340, 128, BUTTON_HEIGHT), 4),
     Item::new(
         0,
         concat!("v", env!("CARGO_PKG_VERSION")),
@@ -170,35 +194,45 @@ const OVERVIEW_ITEMS: &[Item] = &[
     Item::new(0, "CAPTURA", (192, 88, 427, 20), 3),
     Item::new(STATUS, "", (192, 109, 428, 28), 2),
     Item::new(DETAIL, "", (192, 140, 428, 37), 1),
-    Item::new(CHOOSE_WINDOW, "Escolher janela", (192, 182, 168, 35), 4),
-    Item::new(PREPARE, "Preparar", (371, 182, 112, 35), 4),
+    Item::action(CHOOSE_WINDOW, "Escolher janela", ACTION_LEFT, 182),
+    Item::action(PREPARE, "Preparar", ACTION_RIGHT, 182),
     Item::new(0, "OVERLAY", (192, 263, 427, 20), 3),
-    Item::new(
-        MONITOR_MENU,
-        "Monitor · janela do jogo",
-        (192, 291, 251, 35),
-        4,
-    ),
-    Item::new(TOGGLE, "Ocultar overlay", (454, 291, 167, 35), 4),
+    Item::action(MONITOR_MENU, "Monitor · janela do jogo", ACTION_LEFT, 291),
+    Item::action(TOGGLE, "Ocultar overlay", ACTION_RIGHT, 291),
 ];
 
 const APPEARANCE_ITEMS: &[Item] = &[
     Item::new(0, "Aparência", (174, 18, 466, 42), 0),
-    Item::new(PICK_LAYOUT, "", (192, 93, 207, 30), 4),
-    Item::new(PICK_POSITION, "", (192, 128, 207, 30), 4),
-    Item::new(PICK_THEME, "", (192, 163, 207, 30), 4),
-    Item::new(PICK_COLOR, "", (192, 198, 207, 30), 4),
-    Item::new(PICK_FONT, "", (192, 233, 207, 30), 4),
-    Item::new(PICK_SIZE, "", (192, 268, 207, 30), 4),
-    Item::new(PICK_OPACITY, "", (192, 303, 207, 30), 4),
-    Item::new(LOW, "", (192, 338, 207, 30), 4),
+    Item::new(PICK_LAYOUT, "", (192, 93, ACTION_WIDTH, COMPACT_HEIGHT), 4),
+    Item::new(
+        PICK_POSITION,
+        "",
+        (192, 128, ACTION_WIDTH, COMPACT_HEIGHT),
+        4,
+    ),
+    Item::new(PICK_THEME, "", (192, 163, ACTION_WIDTH, COMPACT_HEIGHT), 4),
+    Item::new(PICK_COLOR, "", (192, 198, ACTION_WIDTH, COMPACT_HEIGHT), 4),
+    Item::new(PICK_FONT, "", (192, 233, ACTION_WIDTH, COMPACT_HEIGHT), 4),
+    Item::new(PICK_SIZE, "", (192, 268, ACTION_WIDTH, COMPACT_HEIGHT), 4),
+    Item::new(
+        PICK_OPACITY,
+        "",
+        (192, 303, ACTION_WIDTH, COMPACT_HEIGHT),
+        4,
+    ),
+    Item::new(LOW, "", (192, 338, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(0, "PRÉVIA · DADOS SIMULADOS", (421, 93, 198, 20), 3),
-    Item::new(LARGER_PREVIEW, "Ampliar prévia", (421, 280, 198, 27), 4),
-    Item::new(PROFILE_SCOPE, "Perfil padrão", (421, 314, 198, 20), 1),
+    Item::new(
+        LARGER_PREVIEW,
+        "Ampliar prévia",
+        (ACTION_RIGHT, 279, ACTION_WIDTH, COMPACT_HEIGHT),
+        4,
+    ),
+    Item::new(PROFILE_SCOPE, "Perfil padrão", (421, 318, 198, 20), 1),
     Item::new(
         RESTORE_PROFILE,
         "Usar padrão neste jogo",
-        (421, 344, 198, 24),
+        (ACTION_RIGHT, 344, ACTION_WIDTH, COMPACT_HEIGHT),
         4,
     ),
 ];
@@ -212,9 +246,9 @@ const fn metric_rows() -> [Item; 4 * METRICS.len()] {
         let y = 92 + row as i32 * 35;
         let base = METRIC_BASE + row * 3;
         items[row * 4] = Item::new(METRIC_LABEL + row, "", (192, y + 6, 206, 23), 1);
-        items[row * 4 + 1] = Item::new(base, "Mostrar", (407, y, 98, 30), 4);
-        items[row * 4 + 2] = Item::new(base + 1, "Subir", (515, y, 49, 30), 4);
-        items[row * 4 + 3] = Item::new(base + 2, "Descer", (572, y, 49, 30), 4);
+        items[row * 4 + 1] = Item::new(base, "Mostrar", (407, y, 98, COMPACT_HEIGHT), 4);
+        items[row * 4 + 2] = Item::new(base + 1, "Subir", (515, y, 49, COMPACT_HEIGHT), 4);
+        items[row * 4 + 3] = Item::new(base + 2, "Descer", (572, y, 49, COMPACT_HEIGHT), 4);
         row += 1;
     }
     items
@@ -234,13 +268,8 @@ const BENCHMARK_ITEMS: &[Item] = &[
         (192, 125, 428, 34),
         1,
     ),
-    Item::new(BENCHMARK, "Iniciar gravação", (192, 169, 167, 32), 4),
-    Item::new(
-        OPEN_BENCHMARKS,
-        "Abrir pasta dos CSVs",
-        (370, 169, 175, 32),
-        4,
-    ),
+    Item::action(BENCHMARK, "Iniciar gravação", ACTION_LEFT, 168),
+    Item::action(OPEN_BENCHMARKS, "Abrir pasta dos CSVs", ACTION_RIGHT, 168),
     Item::new(0, "ÚLTIMA SESSÃO", (192, 249, 427, 20), 3),
     Item::new(
         BENCHMARK_SUMMARY,
@@ -252,28 +281,63 @@ const BENCHMARK_ITEMS: &[Item] = &[
 
 const SHORTCUT_ITEMS: &[Item] = &[
     Item::new(0, "Atalhos", (174, 18, 466, 42), 0),
-    Item::new(0, "Selecionar o jogo em foco", (192, 104, 230, 22), 1),
-    Item::new(SHORTCUT_BASE, "", (427, 96, 194, 32), 4),
-    Item::new(0, "Mostrar ou ocultar o overlay", (192, 145, 230, 22), 1),
-    Item::new(SHORTCUT_BASE + 1, "", (427, 137, 194, 32), 4),
-    Item::new(0, "Encerrar o Pulso", (192, 186, 230, 22), 1),
-    Item::new(SHORTCUT_BASE + 2, "", (427, 178, 194, 32), 4),
-    Item::new(0, "Iniciar ou parar benchmark", (192, 227, 230, 22), 1),
-    Item::new(SHORTCUT_BASE + 3, "", (427, 219, 194, 32), 4),
+    Item::new(
+        0,
+        "Selecionar o jogo em foco",
+        (192, 104, ACTION_WIDTH, 22),
+        1,
+    ),
+    Item::new(
+        SHORTCUT_BASE,
+        "",
+        (ACTION_RIGHT, 96, ACTION_WIDTH, COMPACT_HEIGHT),
+        4,
+    ),
+    Item::new(
+        0,
+        "Mostrar ou ocultar o overlay",
+        (192, 145, ACTION_WIDTH, 22),
+        1,
+    ),
+    Item::new(
+        SHORTCUT_BASE + 1,
+        "",
+        (ACTION_RIGHT, 137, ACTION_WIDTH, COMPACT_HEIGHT),
+        4,
+    ),
+    Item::new(0, "Encerrar o Pulso", (192, 186, ACTION_WIDTH, 22), 1),
+    Item::new(
+        SHORTCUT_BASE + 2,
+        "",
+        (ACTION_RIGHT, 178, ACTION_WIDTH, COMPACT_HEIGHT),
+        4,
+    ),
+    Item::new(
+        0,
+        "Iniciar ou parar benchmark",
+        (192, 227, ACTION_WIDTH, 22),
+        1,
+    ),
+    Item::new(
+        SHORTCUT_BASE + 3,
+        "",
+        (ACTION_RIGHT, 219, ACTION_WIDTH, COMPACT_HEIGHT),
+        4,
+    ),
     Item::new(SHORTCUT_HINT, "", (192, 262, 419, 38), 1),
-    Item::new(RESET_SHORTCUTS, "Restaurar padrões", (192, 317, 170, 35), 4),
+    Item::action(RESET_SHORTCUTS, "Restaurar padrões", ACTION_LEFT, 317),
 ];
 
 const SYSTEM_ITEMS: &[Item] = &[
     Item::new(0, "Sistema", (174, 18, 466, 42), 0),
-    Item::new(0, "HARDWARE", (192, 88, 427, 20), 3),
-    Item::new(GPU_MENU, "GPU · automática", (192, 115, 240, 34), 4),
-    Item::new(CPU_DETAIL, "", (192, 170, 283, 22), 1),
-    Item::new(CPU_HELP, "Ajuda com a CPU", (482, 159, 139, 34), 4),
-    Item::new(0, "INICIALIZAÇÃO E ATUALIZAÇÕES", (192, 235, 427, 20), 3),
-    Item::new(STARTUP, "", (192, 264, 250, 34), 4),
-    Item::new(UPDATE, "Buscar atualizações", (192, 314, 183, 34), 4),
-    Item::new(QUIT, "Encerrar Pulso", (482, 314, 139, 34), 4),
+    Item::new(0, "HARDWARE", (ACTION_LEFT, 90, 430, 20), 3),
+    Item::action(GPU_MENU, "GPU · automática", ACTION_LEFT, 120),
+    Item::action(CPU_HELP, "Ajuda com a CPU", ACTION_RIGHT, 120),
+    Item::new(CPU_DETAIL, "", (ACTION_LEFT, 169, 430, 20), 1),
+    Item::new(0, "APLICATIVO", (ACTION_LEFT, 237, 430, 20), 3),
+    Item::action(STARTUP, "", ACTION_LEFT, 269),
+    Item::action(UPDATE, "Buscar atualizações", ACTION_RIGHT, 269),
+    Item::action(QUIT, "Encerrar Pulso", ACTION_RIGHT, 344),
 ];
 
 const SECTIONS: &[(Option<Page>, &[Item])] = &[
@@ -284,7 +348,12 @@ const SECTIONS: &[(Option<Page>, &[Item])] = &[
         Some(Page::Preview),
         &[
             Item::new(0, "Prévia do overlay", (174, 18, 284, 42), 0),
-            Item::new(CLOSE_PREVIEW, "Voltar aos ajustes", (464, 23, 176, 32), 4),
+            Item::new(
+                CLOSE_PREVIEW,
+                "Voltar aos ajustes",
+                (464, 23, 176, BUTTON_HEIGHT),
+                4,
+            ),
             Item::new(0, "DADOS SIMULADOS", (192, 92, 427, 20), 3),
         ],
     ),
@@ -301,6 +370,24 @@ const SECTIONS: &[(Option<Page>, &[Item])] = &[
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn system_actions_share_a_grid_at_supported_display_scales() {
+        for dpi in [96, 120, 144, 168, 192] {
+            for item in SYSTEM_ITEMS.iter().filter(|item| item.is_button()) {
+                let (x, y, width, height) = item.bounds;
+                let rect = pixels(item.bounds, dpi);
+                assert!(matches!(x, ACTION_LEFT | ACTION_RIGHT));
+                assert_eq!((width, height), (ACTION_WIDTH, BUTTON_HEIGHT));
+                assert_eq!(rect.top, scale(y, dpi));
+                assert!((rect.right - rect.left - scale(ACTION_WIDTH, dpi)).abs() <= 1);
+                assert_eq!(rect.bottom - rect.top, scale(BUTTON_HEIGHT, dpi));
+            }
+        }
+        for item in SHELL_ITEMS.iter().filter(|item| item.is_button()) {
+            assert_eq!((item.bounds.2, item.bounds.3), (128, BUTTON_HEIGHT));
+        }
+    }
 
     #[test]
     fn controls_fit_without_overlapping_on_each_page() {
@@ -337,6 +424,9 @@ mod layout_tests {
 struct State {
     taskbar_created: u32,
     icon: HICON,
+    logo: Cell<HICON>,
+    hovered: Cell<HWND>,
+    _graphics: Option<GdiPlus>,
     tray: Cell<bool>,
     appearance: Cell<Appearance>,
     corner: Cell<usize>,
@@ -397,6 +487,20 @@ impl State {
                     wide("Segoe UI").as_ptr(),
                 )
             });
+        let logo = unsafe {
+            LoadImageW(
+                GetModuleHandleW(null()),
+                1usize as *const u16,
+                IMAGE_ICON,
+                s(LOGO_SIZE),
+                s(LOGO_SIZE),
+                LR_DEFAULTCOLOR,
+            ) as HICON
+        };
+        let previous_logo = self.logo.replace(logo);
+        if !previous_logo.is_null() {
+            unsafe { DestroyIcon(previous_logo) };
+        }
         let previous = self.fonts.replace(fonts);
         for &(control, item, _) in self.controls.borrow().iter() {
             let (x, y, width, height) = item.bounds;
@@ -406,8 +510,8 @@ impl State {
                     null_mut(),
                     s(x),
                     s(y),
-                    s(width),
-                    s(height),
+                    s(x + width) - s(x),
+                    s(y + height) - s(y),
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 SendMessageW(control, WM_SETFONT, fonts[item.font] as usize, 1);
@@ -449,7 +553,16 @@ impl State {
     fn background_for(&self, item: Option<Item>) -> HBRUSH {
         match item {
             Some(item) if item.in_sidebar() => self.sidebar,
-            Some(item) if item.bounds.1 >= 75 => self.card,
+            Some(item)
+                if self
+                    .page
+                    .get()
+                    .cards()
+                    .iter()
+                    .any(|&bounds| contains(bounds, item.bounds)) =>
+            {
+                self.card
+            }
             _ => self.background,
         }
     }
@@ -458,6 +571,10 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         unsafe {
+            let logo = self.logo.get();
+            if !logo.is_null() {
+                DestroyIcon(logo);
+            }
             for font in self
                 .fonts
                 .get_mut()
@@ -477,6 +594,21 @@ impl Drop for State {
                 DeleteObject(self.sidebar);
             }
         }
+    }
+}
+
+fn contains(outer: (i32, i32, i32, i32), inner: (i32, i32, i32, i32)) -> bool {
+    let (left, top, width, height) = outer;
+    let (x, y, item_width, item_height) = inner;
+    x >= left && y >= top && x + item_width <= left + width && y + item_height <= top + height
+}
+
+fn pixels((x, y, width, height): (i32, i32, i32, i32), dpi: u32) -> RECT {
+    RECT {
+        left: scale(x, dpi),
+        top: scale(y, dpi),
+        right: scale(x + width, dpi),
+        bottom: scale(y + height, dpi),
     }
 }
 
@@ -510,6 +642,9 @@ impl Panel {
                 } else {
                     icon
                 },
+                logo: Cell::new(null_mut()),
+                hovered: Cell::new(null_mut()),
+                _graphics: GdiPlus::start(),
                 tray: Cell::new(false),
                 appearance: Cell::new(appearance),
                 corner: Cell::new(appearance.corner),
@@ -614,6 +749,14 @@ impl Panel {
                 );
                 if control.is_null() {
                     return Err(Error::last_os_error().to_string());
+                }
+                if !label {
+                    SetWindowSubclass(
+                        control,
+                        Some(button_proc),
+                        0,
+                        (&*panel.state as *const State) as usize,
+                    );
                 }
                 panel
                     .state
@@ -994,23 +1137,33 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 canvas.fill(0, 0, SIDEBAR_WIDTH, HEIGHT, SIDEBAR);
                 canvas.fill(SIDEBAR_WIDTH - 1, 0, 1, HEIGHT, rgb(30, 39, 50));
                 let s = |v| scale(v, canvas.dpi as u32);
-                DrawIconEx(
-                    dc,
-                    s(23),
-                    s(23),
-                    state.icon,
-                    s(24),
-                    s(24),
-                    0,
-                    null_mut(),
-                    DI_NORMAL,
-                );
-                for &(x, y, width, height) in state.page.get().cards() {
-                    canvas.round((x, y, width, height), 18, rgb(39, 49, 61));
-                    canvas.round((x + 1, y + 1, width - 2, height - 2), 17, CARD);
+                let dpi = canvas.dpi as u32;
+                {
+                    let shapes = Paint::new(dc);
+                    for &bounds in state.page.get().cards() {
+                        shapes.rounded(
+                            pixels(bounds, dpi),
+                            s(CARD_RADIUS),
+                            CARD,
+                            Some((BORDER, s(1))),
+                        );
+                    }
+                    let preview = match state.page.get() {
+                        Page::Appearance => Some((413, 119, 207, 152)),
+                        Page::Preview => Some((188, 115, 438, 257)),
+                        _ => None,
+                    };
+                    if let Some(bounds) = preview {
+                        shapes.rounded(
+                            pixels(bounds, dpi),
+                            s(BUTTON_RADIUS),
+                            SIDEBAR,
+                            Some((BORDER, s(1))),
+                        );
+                    }
                 }
+                draw_brand(dc, state, dpi);
                 if state.page.get() == Page::Appearance {
-                    canvas.round((413, 119, 207, 152), 14, SIDEBAR);
                     draw_preview(
                         dc,
                         RECT {
@@ -1022,7 +1175,6 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                         state.appearance.get(),
                     );
                 } else if state.page.get() == Page::Preview {
-                    canvas.round((188, 115, 438, 257), 14, SIDEBAR);
                     draw_preview(
                         dc,
                         RECT {
@@ -1118,76 +1270,229 @@ pub fn shortcut_action(id: usize) -> Option<usize> {
         .then(|| id - SHORTCUT_BASE)
 }
 
+fn draw_brand(dc: HDC, state: &State, dpi: u32) {
+    let row = pixels((23, BRAND_TOP, 112, BRAND_HEIGHT), dpi);
+    let logo_size = scale(LOGO_SIZE, dpi);
+    let logo_y = row.top + (row.bottom - row.top - logo_size) / 2;
+    let logo = state.logo.get();
+    unsafe {
+        DrawIconEx(
+            dc,
+            row.left,
+            logo_y,
+            if logo.is_null() { state.icon } else { logo },
+            logo_size,
+            logo_size,
+            0,
+            null_mut(),
+            DI_NORMAL,
+        );
+        let font = state.fonts.borrow()[2];
+        let previous = if font.is_null() {
+            null_mut()
+        } else {
+            SelectObject(dc, font)
+        };
+        let mut name = RECT {
+            left: scale(56, dpi),
+            ..row
+        };
+        let title = wide("Pulso");
+        let chars = &title[..title.len() - 1];
+        let transform = MAT2 {
+            eM11: FIXED { fract: 0, value: 1 },
+            eM22: FIXED { fract: 0, value: 1 },
+            ..zeroed()
+        };
+        let mut top = i32::MIN;
+        let mut bottom = i32::MAX;
+        for &character in chars {
+            let mut glyph = GLYPHMETRICS::default();
+            let result = GetGlyphOutlineW(
+                dc,
+                u32::from(character),
+                GGO_METRICS,
+                &mut glyph,
+                0,
+                null_mut(),
+                &transform,
+            );
+            if result != GDI_ERROR as u32 && glyph.gmBlackBoxY > 0 {
+                top = top.max(glyph.gmptGlyphOrigin.y);
+                bottom = bottom.min(glyph.gmptGlyphOrigin.y - glyph.gmBlackBoxY as i32);
+            }
+        }
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, WHITE);
+        if top >= bottom {
+            // Center the visible letters on the icon instead of centering the font's line box.
+            let baseline = (2 * logo_y + logo_size + top + bottom + 1) / 2;
+            let align = SetTextAlign(dc, TA_LEFT | TA_BASELINE);
+            TextOutW(dc, name.left, baseline, chars.as_ptr(), chars.len() as i32);
+            SetTextAlign(dc, align);
+        } else {
+            DrawTextW(
+                dc,
+                chars.as_ptr(),
+                chars.len() as i32,
+                &mut name,
+                DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+        if !previous.is_null() {
+            SelectObject(dc, previous);
+        }
+    }
+}
+
+unsafe extern "system" fn button_proc(
+    window: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    subclass: usize,
+    data: usize,
+) -> LRESULT {
+    let state = unsafe { &*(data as *const State) };
+    unsafe {
+        match message {
+            WM_MOUSEMOVE if state.hovered.get() != window && IsWindowEnabled(window) != 0 => {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: window,
+                    dwHoverTime: 0,
+                };
+                if TrackMouseEvent(&mut track) != 0 {
+                    let previous = state.hovered.replace(window);
+                    if !previous.is_null() {
+                        InvalidateRect(previous, null(), 0);
+                    }
+                    InvalidateRect(window, null(), 0);
+                }
+            }
+            WM_MOUSELEAVE | WM_ENABLE | WM_SHOWWINDOW | WM_NCDESTROY => {
+                if state.hovered.get() == window {
+                    state.hovered.set(null_mut());
+                    InvalidateRect(window, null(), 0);
+                }
+                if message == WM_NCDESTROY {
+                    RemoveWindowSubclass(window, Some(button_proc), subclass);
+                }
+            }
+            _ => {}
+        }
+        DefSubclassProc(window, message, w, l)
+    }
+}
+
 fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, state: &State) {
     let dpi = unsafe { GetDpiForWindow(window) }.max(96);
-    let s = |v| scale(v, dpi);
-    let canvas = Canvas {
-        dc: item.hDC,
-        dpi: 96,
-        fonts: None,
-    };
+    let s = |value| scale(value, dpi);
     let rect = item.rcItem;
     let id = item.CtlID as usize;
+    let page = state.page.get();
     let nav = Page::for_navigation(id);
     let in_sidebar = nav.is_some() || id == HIDE;
-    let active = nav.is_some_and(|page| {
-        page == state.page.get() || (page == Page::Appearance && state.page.get() == Page::Preview)
+    let active = nav.is_some_and(|section| {
+        section == page || (section == Page::Appearance && page == Page::Preview)
     });
     let primary = matches!(id, CHOOSE_WINDOW | BENCHMARK);
-    let pressed = item.itemState & ODS_SELECTED != 0;
+    let quiet = id == QUIT;
+    let disabled = item.itemState & ODS_DISABLED != 0;
+    let pressed = item.itemState & ODS_SELECTED != 0 && !disabled;
+    let focused = item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT) == ODS_FOCUS && !disabled;
+    let hovered = state.hovered.get() == item.hwndItem && !disabled;
     let accent = state.appearance.get().accent();
-    let color = if primary {
+
+    let color = if disabled {
+        rgb(32, 40, 51)
+    } else if primary {
         if pressed {
-            blend_accent(accent)
+            mix(accent, BACK, 18)
+        } else if hovered {
+            mix(accent, WHITE, 17)
         } else {
             accent
         }
-    } else if pressed {
-        rgb(55, 72, 87)
     } else if active {
-        rgb(29, 42, 52)
+        mix(
+            SIDEBAR,
+            accent,
+            if pressed {
+                26
+            } else if hovered {
+                22
+            } else {
+                15
+            },
+        )
+    } else if pressed {
+        rgb(49, 63, 79)
+    } else if hovered {
+        rgb(46, 58, 73)
     } else if in_sidebar {
         SIDEBAR
+    } else if quiet {
+        BACK
     } else {
         BUTTON
     };
-    let ink = if item.itemState & ODS_DISABLED != 0 {
+    let border = if focused {
+        Some((if primary { BACK } else { accent }, s(2)))
+    } else if active {
+        Some((mix(SIDEBAR, accent, 29), s(1)))
+    } else if !in_sidebar && !primary && !disabled {
+        Some((if hovered { rgb(70, 87, 102) } else { BORDER }, s(1)))
+    } else {
+        None
+    };
+    let ink = if disabled {
         rgb(125, 142, 158)
     } else if primary {
         BACK
     } else if active {
         accent
-    } else if in_sidebar {
+    } else if (in_sidebar || quiet) && !hovered && !focused {
         MUTED
     } else {
         WHITE
     };
+
     unsafe {
         FillRect(
             item.hDC,
             &rect,
             state.background_for(state.item_for(item.hwndItem)),
-        );
-        canvas.round(
-            (
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-            ),
-            s(12),
-            color,
-        );
+        )
+    };
+    {
+        let shapes = Paint::new(item.hDC);
+        shapes.rounded(rect, s(BUTTON_RADIUS), color, border);
         if active {
-            canvas.round(
-                (rect.left + s(4), rect.top + s(9), s(3), s(19)),
-                s(3),
+            let top = rect.top + (rect.bottom - rect.top - s(16)) / 2;
+            shapes.rounded(
+                RECT {
+                    left: rect.left + s(5),
+                    top,
+                    right: rect.left + s(8),
+                    bottom: top + s(16),
+                },
+                s(2),
                 accent,
+                None,
             );
         }
+    }
 
-        let mut text = [0u16; 96];
-        let text_len = GetWindowTextW(item.hwndItem, text.as_mut_ptr(), text.len() as i32);
+    let mut label = [0u16; 96];
+    let left_aligned = in_sidebar
+        || (PICK_LAYOUT..=PICK_OPACITY).contains(&id)
+        || matches!(id, GPU_MENU | MONITOR_MENU);
+    let opens_menu =
+        (PICK_LAYOUT..=PICK_OPACITY).contains(&id) || matches!(id, GPU_MENU | MONITOR_MENU);
+    unsafe {
+        let text_len = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
         let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
         let previous = if font.is_null() {
             null_mut()
@@ -1197,15 +1502,12 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, state: &State) {
         SetBkMode(item.hDC, TRANSPARENT as i32);
         SetTextColor(item.hDC, ink);
         let mut text_rect = rect;
-        let field = (PICK_LAYOUT..=PICK_OPACITY).contains(&id);
-        if in_sidebar || field || id == MONITOR_MENU {
-            text_rect.left += s(14);
-            text_rect.right -= s(12);
-        }
-        if field || id == MONITOR_MENU {
+        text_rect.left += s(if in_sidebar { 17 } else { 10 });
+        text_rect.right -= s(if opens_menu { 30 } else { 10 });
+        if opens_menu {
             let mut arrow = RECT {
-                left: rect.right - s(26),
-                right: rect.right - s(8),
+                left: rect.right - s(25),
+                right: rect.right - s(9),
                 ..rect
             };
             let mark = wide("⌄");
@@ -1218,36 +1520,30 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, state: &State) {
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
             SetTextColor(item.hDC, ink);
-            text_rect.right -= s(18);
         }
         DrawTextW(
             item.hDC,
-            text.as_ptr(),
+            label.as_ptr(),
             text_len,
             &mut text_rect,
             DT_VCENTER
                 | DT_SINGLELINE
                 | DT_NOPREFIX
                 | DT_END_ELLIPSIS
-                | if in_sidebar || field || id == MONITOR_MENU {
-                    DT_LEFT
-                } else {
-                    DT_CENTER
-                },
+                | if left_aligned { DT_LEFT } else { DT_CENTER },
         );
-        if item.itemState & ODS_FOCUS != 0 {
-            let mut focus_rect = rect;
-            InflateRect(&mut focus_rect, -s(4), -s(4));
-            DrawFocusRect(item.hDC, &focus_rect);
-        }
         if !previous.is_null() {
             SelectObject(item.hDC, previous);
         }
     }
 }
 
-fn blend_accent(accent: COLORREF) -> COLORREF {
-    let channel = |shift: u32| (((accent >> shift) & 255u32) * 4u32 / 5u32) as u8;
+fn mix(base: COLORREF, tint: COLORREF, percent: u32) -> COLORREF {
+    let channel = |shift| {
+        let from = (base >> shift) & 255u32;
+        let to = (tint >> shift) & 255u32;
+        ((from * (100 - percent) + to * percent + 50u32) / 100u32) as u8
+    };
     rgb(channel(0), channel(8), channel(16))
 }
 

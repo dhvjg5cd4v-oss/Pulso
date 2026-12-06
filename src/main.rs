@@ -27,6 +27,8 @@ mod sensors;
 #[cfg(windows)]
 mod startup;
 #[cfg(windows)]
+mod ui_paint;
+#[cfg(windows)]
 mod updater;
 #[cfg(windows)]
 mod window_picker;

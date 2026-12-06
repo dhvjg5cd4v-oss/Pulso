@@ -1,5 +1,6 @@
 use crate::appearance::Appearance;
 use crate::overlay::{Canvas, rgb, wide};
+use crate::ui_paint::Paint;
 use std::mem::size_of;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::*;
@@ -193,15 +194,16 @@ impl Popup {
         let hovered = item.itemState & ODS_SELECTED != 0;
         unsafe { FillRect(dc, &rect, self.brush) };
         if hovered || row.selected {
-            canvas.round(
-                (
-                    rect.left + s(4),
-                    rect.top + s(2),
-                    width - s(8),
-                    height - s(4),
-                ),
-                s(12),
+            Paint::new(dc).rounded(
+                RECT {
+                    left: rect.left + s(4),
+                    top: rect.top + s(2),
+                    right: rect.right - s(4),
+                    bottom: rect.bottom - s(2),
+                },
+                s(7),
                 if hovered { HOVER } else { ACTIVE },
+                row.selected.then_some((LINE, s(1))),
             );
         }
 
@@ -237,7 +239,18 @@ impl Popup {
                     s(12),
                 );
                 if let Some(color) = row.swatch {
-                    canvas.round(marker, s(5), color);
+                    let (x, y, width, height) = marker;
+                    Paint::new(dc).rounded(
+                        RECT {
+                            left: x,
+                            top: y,
+                            right: x + width,
+                            bottom: y + height,
+                        },
+                        s(3),
+                        color,
+                        None,
+                    );
                 } else if row.selected {
                     text(
                         dc,
