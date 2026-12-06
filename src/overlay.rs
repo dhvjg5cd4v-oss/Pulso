@@ -368,7 +368,9 @@ pub fn run() -> Result<(), String> {
                 0 => break,
                 _ => {}
             }
-            if editing_shortcut.is_some() && GetForegroundWindow() != panel.window {
+            if editing_shortcut.is_some()
+                && (GetForegroundWindow() != panel.window || !panel.shortcuts_visible())
+            {
                 editing_shortcut = None;
                 panel.set_shortcuts(&hotkeys.labels(), None);
             }
@@ -466,6 +468,7 @@ pub fn run() -> Result<(), String> {
                             "Não foi possível alterar a inicialização. {error}"
                         ));
                     }
+                    panel.refresh_startup();
                 }
                 panel::MONITOR_CHANGED | DISPLAYS_CHANGED => {
                     let id = panel.monitor_id();
@@ -1007,7 +1010,6 @@ pub(crate) const BACK: COLORREF = rgb(18, 22, 29);
 pub(crate) const CARD: COLORREF = rgb(27, 34, 44);
 pub(crate) const WHITE: COLORREF = rgb(239, 246, 250);
 pub(crate) const MUTED: COLORREF = rgb(168, 184, 199);
-pub(crate) const LINE: COLORREF = rgb(52, 66, 81);
 
 #[derive(Default)]
 struct Surface {
@@ -1146,7 +1148,7 @@ pub(crate) struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
-    fn fill(&self, x: i32, y: i32, width: i32, height: i32, color: COLORREF) {
+    pub(crate) fn fill(&self, x: i32, y: i32, width: i32, height: i32, color: COLORREF) {
         let s = |v| scale(v, self.dpi);
         let rect = RECT {
             left: s(x),

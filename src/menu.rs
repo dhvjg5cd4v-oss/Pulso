@@ -20,7 +20,6 @@ const LINE: COLORREF = rgb(51, 67, 86);
 enum Kind {
     Heading,
     Option,
-    Category,
 }
 
 struct Row {
@@ -77,7 +76,6 @@ impl Popup {
 
     pub fn heading(&mut self, title: &str, width: u32) {
         self.insert(
-            self.root,
             0,
             Row {
                 kind: Kind::Heading,
@@ -87,14 +85,12 @@ impl Popup {
                 selected: false,
                 swatch: None,
             },
-            null_mut(),
             true,
         );
     }
 
     pub fn option(&mut self, id: usize, title: &str, detail: &str, width: u32, selected: bool) {
         self.insert(
-            self.root,
             id,
             Row {
                 kind: Kind::Option,
@@ -104,71 +100,40 @@ impl Popup {
                 selected,
                 swatch: None,
             },
-            null_mut(),
             id == 0,
         );
     }
 
-    pub fn category(
+    pub fn choices(
         &mut self,
         title: &str,
         base: usize,
         choices: impl IntoIterator<Item = (&'static str, Option<COLORREF>)>,
         selected: usize,
     ) {
-        let submenu = self.create_menu();
-        if submenu.is_null() {
-            return;
-        }
-        let mut detail = "";
+        const WIDTH: u32 = 248;
+        self.heading(title, WIDTH);
         for (index, (label, swatch)) in choices.into_iter().enumerate() {
-            if index == selected {
-                detail = label;
-            }
             self.insert(
-                submenu,
                 base + index,
                 Row {
                     kind: Kind::Option,
                     title: wide(label),
                     detail: wide(""),
-                    width: 226,
+                    width: WIDTH,
                     selected: index == selected,
                     swatch,
                 },
-                null_mut(),
                 false,
             );
         }
-        let inserted = self.insert(
-            self.root,
-            0,
-            Row {
-                kind: Kind::Category,
-                title: wide(title),
-                detail: wide(detail),
-                width: 320,
-                selected: false,
-                swatch: None,
-            },
-            submenu,
-            false,
-        );
-        if !inserted {
-            unsafe { DestroyMenu(submenu) };
-        }
     }
 
-    fn insert(&mut self, menu: HMENU, id: usize, row: Row, submenu: HMENU, disabled: bool) -> bool {
+    fn insert(&mut self, id: usize, row: Row, disabled: bool) {
         let index = self.rows.len() + 1;
         let info = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: MIIM_FTYPE
-                | MIIM_DATA
-                | MIIM_STRING
-                | MIIM_ID
-                | MIIM_STATE
-                | if submenu.is_null() { 0 } else { MIIM_SUBMENU },
+            fMask: MIIM_FTYPE | MIIM_DATA | MIIM_STRING | MIIM_ID | MIIM_STATE,
             fType: MFT_OWNERDRAW,
             fState: if disabled {
                 MFS_DISABLED
@@ -178,18 +143,15 @@ impl Popup {
                 MFS_ENABLED
             },
             wID: id as u32,
-            hSubMenu: submenu,
             dwItemData: index,
             dwTypeData: row.title.as_ptr() as *mut u16,
             cch: row.title.len().saturating_sub(1) as u32,
             ..Default::default()
         };
-        let pos = unsafe { GetMenuItemCount(menu) };
-        if pos < 0 || unsafe { InsertMenuItemW(menu, pos as u32, 1, &info) } == 0 {
-            return false;
+        let pos = unsafe { GetMenuItemCount(self.root) };
+        if pos >= 0 && unsafe { InsertMenuItemW(self.root, pos as u32, 1, &info) } != 0 {
+            self.rows.push(row);
         }
-        self.rows.push(row);
-        true
     }
 
     pub fn measure(&self, item: &mut MEASUREITEMSTRUCT) -> bool {
@@ -265,29 +227,6 @@ impl Popup {
                     (rect.left + s(15), rect.bottom - s(2), width - s(30), s(1)),
                     1,
                     LINE,
-                );
-            }
-            Kind::Category => {
-                let detail_left = rect.left + width * 54 / 100;
-                title.left = rect.left + s(15);
-                title.right = detail_left - s(8);
-                detail.left = detail_left;
-                detail.right = rect.right - s(25);
-                text(
-                    dc,
-                    &row.title,
-                    title,
-                    self.body,
-                    TEXT,
-                    DT_VCENTER | DT_SINGLELINE,
-                );
-                text(
-                    dc,
-                    &row.detail,
-                    detail,
-                    self.caption,
-                    MUTED,
-                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
                 );
             }
             Kind::Option => {

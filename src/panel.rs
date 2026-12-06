@@ -2,7 +2,7 @@ use crate::appearance::{Appearance, COLORS, FONTS, LAYOUTS, OPACITIES, SCALES, T
 use crate::displays::{self, Display};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
-use crate::overlay::{BACK, CARD, Canvas, LINE, MUTED, WHITE, message, rgb, wide};
+use crate::overlay::{BACK, CARD, Canvas, MUTED, WHITE, message, rgb, wide};
 use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
 use std::cell::{Cell, RefCell};
@@ -31,7 +31,6 @@ pub const PREPARE: usize = 103;
 const HIDE: usize = 104;
 const OPEN: usize = 105;
 pub const CPU_HELP: usize = 106;
-const APPEARANCE: usize = 107;
 pub const UPDATE: usize = 108;
 pub const RESET_SHORTCUTS: usize = 109;
 pub const SHORTCUT_BASE: usize = 110;
@@ -49,13 +48,57 @@ pub const GPU_BASE: usize = 400;
 const GPU_MENU: usize = 114;
 const CHOOSE_WINDOW: usize = 115;
 const MONITOR_MENU: usize = 116;
+const NAV_OVERVIEW: usize = 120;
+const NAV_APPEARANCE: usize = 121;
+const NAV_SHORTCUTS: usize = 122;
+const NAV_SYSTEM: usize = 123;
+const PICK_LAYOUT: usize = 130;
+const PICK_POSITION: usize = 131;
+const PICK_THEME: usize = 132;
+const PICK_COLOR: usize = 133;
+const PICK_FONT: usize = 134;
+const PICK_SIZE: usize = 135;
+const PICK_OPACITY: usize = 136;
 const STATUS: usize = 201;
 const DETAIL: usize = 202;
 const CPU_DETAIL: usize = 203;
 const TRAY_EVENT: u32 = WM_APP + 2;
-const WIDTH: i32 = 584;
-const HEIGHT: i32 = 510;
+const WIDTH: i32 = 664;
+const HEIGHT: i32 = 416;
+const SIDEBAR_WIDTH: i32 = 152;
+const SIDEBAR: COLORREF = rgb(13, 17, 23);
+const BUTTON: COLORREF = rgb(39, 50, 63);
 const STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Overview,
+    Appearance,
+    Shortcuts,
+    System,
+}
+
+impl Page {
+    fn for_navigation(id: usize) -> Option<Self> {
+        match id {
+            NAV_OVERVIEW => Some(Self::Overview),
+            NAV_APPEARANCE => Some(Self::Appearance),
+            NAV_SHORTCUTS => Some(Self::Shortcuts),
+            NAV_SYSTEM => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    fn cards(self) -> &'static [(i32, i32, i32, i32)] {
+        match self {
+            Self::Overview => &[(174, 75, 466, 159), (174, 249, 466, 101)],
+            Self::Appearance => &[(174, 75, 466, 93), (174, 183, 466, 207)],
+            Self::Shortcuts => &[(174, 75, 466, 297)],
+            Self::System => &[(174, 75, 466, 132), (174, 222, 466, 150)],
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Item {
@@ -76,59 +119,127 @@ impl Item {
     }
 
     fn is_button(self) -> bool {
-        shortcut_action(self.id).is_some()
-            || matches!(
-                self.id,
-                PREPARE
-                    | TOGGLE
-                    | CPU_HELP
-                    | APPEARANCE
-                    | UPDATE
-                    | HIDE
-                    | QUIT
-                    | RESET_SHORTCUTS
-                    | GPU_MENU
-                    | CHOOSE_WINDOW
-                    | MONITOR_MENU
-            )
+        self.font == 4
     }
 
-    fn on_card(self) -> bool {
-        (105..343).contains(&self.bounds.1)
+    fn in_sidebar(self) -> bool {
+        self.bounds.0 < SIDEBAR_WIDTH
     }
 }
 
-const ITEMS: &[Item] = &[
-    Item::new(0, "Pulso", (24, 18, 536, 43), 0),
-    Item::new(0, "Monitor de desempenho para jogos", (26, 65, 530, 22), 1),
-    Item::new(0, "CAPTURA", (42, 108, 483, 20), 3),
-    Item::new(STATUS, "", (42, 130, 338, 27), 2),
-    Item::new(CHOOSE_WINDOW, "Escolher janela", (391, 130, 152, 29), 4),
-    Item::new(DETAIL, "", (42, 158, 487, 19), 1),
-    Item::new(CPU_DETAIL, "", (42, 182, 361, 21), 1),
-    Item::new(CPU_HELP, "Ajuda com a CPU", (413, 175, 130, 27), 4),
-    Item::new(SHORTCUT_BASE + 0, "", (42, 234, 205, 26), 4),
-    Item::new(0, "Selecionar o jogo em foco", (263, 237, 280, 21), 1),
-    Item::new(SHORTCUT_BASE + 1, "", (42, 264, 205, 26), 4),
-    Item::new(0, "Mostrar ou ocultar o overlay", (263, 267, 280, 21), 1),
-    Item::new(SHORTCUT_BASE + 2, "", (42, 294, 205, 26), 4),
-    Item::new(0, "Encerrar o Pulso", (263, 297, 280, 21), 1),
-    Item::new(SHORTCUT_HINT, "", (42, 324, 501, 18), 3),
-    Item::new(RESET_SHORTCUTS, "Restaurar atalhos", (376, 349, 184, 36), 4),
-    Item::new(APPEARANCE, "Aparência", (24, 349, 131, 36), 4),
-    Item::new(UPDATE, "Buscar atualizações", (167, 349, 197, 36), 4),
-    Item::new(GPU_MENU, "GPU: automática", (24, 398, 238, 32), 4),
+const SHELL_ITEMS: &[Item] = &[
+    Item::new(0, "Pulso", (54, 23, 82, 30), 2),
+    Item::new(NAV_OVERVIEW, "Visão geral", (12, 76, 128, 37), 4),
+    Item::new(NAV_APPEARANCE, "Aparência", (12, 119, 128, 37), 4),
+    Item::new(NAV_SHORTCUTS, "Atalhos", (12, 162, 128, 37), 4),
+    Item::new(NAV_SYSTEM, "Sistema", (12, 205, 128, 37), 4),
+    Item::new(HIDE, "Recolher", (12, 340, 128, 36), 4),
+    Item::new(
+        0,
+        concat!("v", env!("CARGO_PKG_VERSION")),
+        (25, 383, 112, 18),
+        1,
+    ),
+];
+
+const OVERVIEW_ITEMS: &[Item] = &[
+    Item::new(0, "Visão geral", (174, 18, 466, 42), 0),
+    Item::new(0, "CAPTURA", (192, 88, 427, 20), 3),
+    Item::new(STATUS, "", (192, 109, 428, 28), 2),
+    Item::new(DETAIL, "", (192, 140, 428, 37), 1),
+    Item::new(CHOOSE_WINDOW, "Escolher janela", (192, 182, 168, 35), 4),
+    Item::new(PREPARE, "Preparar", (371, 182, 112, 35), 4),
+    Item::new(0, "OVERLAY", (192, 263, 427, 20), 3),
     Item::new(
         MONITOR_MENU,
         "Monitor · janela do jogo",
-        (274, 398, 286, 32),
+        (192, 291, 251, 35),
         4,
     ),
-    Item::new(PREPARE, "Preparar", (24, 450, 100, 37), 4),
-    Item::new(TOGGLE, "Ocultar overlay", (144, 450, 143, 37), 4),
-    Item::new(HIDE, "Recolher", (299, 450, 135, 37), 4),
-    Item::new(QUIT, "Encerrar", (446, 450, 114, 37), 4),
+    Item::new(TOGGLE, "Ocultar overlay", (454, 291, 167, 35), 4),
 ];
+
+const APPEARANCE_ITEMS: &[Item] = &[
+    Item::new(0, "Aparência", (174, 18, 466, 42), 0),
+    Item::new(0, "LAYOUT E POSIÇÃO", (192, 88, 427, 20), 3),
+    Item::new(PICK_LAYOUT, "", (192, 116, 209, 34), 4),
+    Item::new(PICK_POSITION, "", (412, 116, 209, 34), 4),
+    Item::new(0, "ESTILO E MÉTRICAS", (192, 196, 427, 20), 3),
+    Item::new(PICK_THEME, "", (192, 226, 209, 34), 4),
+    Item::new(PICK_COLOR, "", (412, 226, 209, 34), 4),
+    Item::new(PICK_FONT, "", (192, 275, 209, 34), 4),
+    Item::new(PICK_SIZE, "", (412, 275, 209, 34), 4),
+    Item::new(PICK_OPACITY, "", (192, 324, 209, 34), 4),
+    Item::new(LOW, "", (412, 324, 209, 34), 4),
+];
+
+const SHORTCUT_ITEMS: &[Item] = &[
+    Item::new(0, "Atalhos", (174, 18, 466, 42), 0),
+    Item::new(0, "Selecionar o jogo em foco", (192, 109, 230, 22), 1),
+    Item::new(SHORTCUT_BASE, "", (427, 100, 194, 35), 4),
+    Item::new(0, "Mostrar ou ocultar o overlay", (192, 162, 230, 22), 1),
+    Item::new(SHORTCUT_BASE + 1, "", (427, 153, 194, 35), 4),
+    Item::new(0, "Encerrar o Pulso", (192, 215, 230, 22), 1),
+    Item::new(SHORTCUT_BASE + 2, "", (427, 206, 194, 35), 4),
+    Item::new(SHORTCUT_HINT, "", (192, 255, 419, 40), 1),
+    Item::new(RESET_SHORTCUTS, "Restaurar padrões", (192, 311, 170, 35), 4),
+];
+
+const SYSTEM_ITEMS: &[Item] = &[
+    Item::new(0, "Sistema", (174, 18, 466, 42), 0),
+    Item::new(0, "HARDWARE", (192, 88, 427, 20), 3),
+    Item::new(GPU_MENU, "GPU · automática", (192, 115, 240, 34), 4),
+    Item::new(CPU_DETAIL, "", (192, 170, 283, 22), 1),
+    Item::new(CPU_HELP, "Ajuda com a CPU", (482, 159, 139, 34), 4),
+    Item::new(0, "INICIALIZAÇÃO E ATUALIZAÇÕES", (192, 235, 427, 20), 3),
+    Item::new(STARTUP, "", (192, 264, 250, 34), 4),
+    Item::new(UPDATE, "Buscar atualizações", (192, 314, 183, 34), 4),
+    Item::new(QUIT, "Encerrar Pulso", (482, 314, 139, 34), 4),
+];
+
+const SECTIONS: &[(Option<Page>, &[Item])] = &[
+    (None, SHELL_ITEMS),
+    (Some(Page::Overview), OVERVIEW_ITEMS),
+    (Some(Page::Appearance), APPEARANCE_ITEMS),
+    (Some(Page::Shortcuts), SHORTCUT_ITEMS),
+    (Some(Page::System), SYSTEM_ITEMS),
+];
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn controls_fit_without_overlapping_on_each_page() {
+        for &(page, items) in SECTIONS {
+            let (left, right) = if page.is_some() {
+                (SIDEBAR_WIDTH, WIDTH)
+            } else {
+                (0, SIDEBAR_WIDTH)
+            };
+            for (index, item) in items.iter().enumerate() {
+                let (x, y, width, height) = item.bounds;
+                assert!(
+                    x >= left && x + width <= right && y >= 0 && y + height <= HEIGHT,
+                    "{}",
+                    item.text
+                );
+                for other in &items[index + 1..] {
+                    let (other_x, other_y, other_width, other_height) = other.bounds;
+                    assert!(
+                        x + width <= other_x
+                            || other_x + other_width <= x
+                            || y + height <= other_y
+                            || other_y + other_height <= y,
+                        "{} / {}",
+                        item.text,
+                        other.text,
+                    );
+                }
+            }
+        }
+    }
+}
 
 struct State {
     taskbar_created: u32,
@@ -140,10 +251,13 @@ struct State {
     gpu_choices: RefCell<Vec<(String, String)>>,
     gpu_id: RefCell<String>,
     monitor_id: RefCell<String>,
+    page: Cell<Page>,
+    prepare: Cell<bool>,
     popup: RefCell<Option<Popup>>,
     background: HBRUSH,
     card: HBRUSH,
-    controls: RefCell<Vec<(HWND, Item)>>,
+    sidebar: HBRUSH,
+    controls: RefCell<Vec<(HWND, Item, Option<Page>)>>,
     fonts: RefCell<[HFONT; 5]>,
 }
 
@@ -172,7 +286,7 @@ impl State {
     fn layout(&self, dpi: u32) {
         let s = |v| scale(v, dpi);
         let fonts =
-            [(36, 700), (15, 400), (20, 600), (12, 700), (14, 600)].map(|(size, weight)| unsafe {
+            [(30, 700), (14, 400), (21, 600), (11, 700), (13, 600)].map(|(size, weight)| unsafe {
                 CreateFontW(
                     -s(size),
                     0,
@@ -187,11 +301,11 @@ impl State {
                     0,
                     CLEARTYPE_QUALITY.into(),
                     0,
-                    wide(self.appearance.get().family()).as_ptr(),
+                    wide("Segoe UI").as_ptr(),
                 )
             });
         let previous = self.fonts.replace(fonts);
-        for &(control, item) in self.controls.borrow().iter() {
+        for &(control, item, _) in self.controls.borrow().iter() {
             let (x, y, width, height) = item.bounds;
             unsafe {
                 SetWindowPos(
@@ -208,6 +322,42 @@ impl State {
         }
         for font in previous.into_iter().filter(|font| !font.is_null()) {
             unsafe { DeleteObject(font) };
+        }
+    }
+
+    fn show_page(&self, window: HWND, page: Page) {
+        if self.page.replace(page) == page {
+            return;
+        }
+        for &(control, item, owner) in self.controls.borrow().iter() {
+            if let Some(owner) = owner {
+                let show = page == owner && (item.id != PREPARE || self.prepare.get());
+                unsafe { ShowWindow(control, if show { SW_SHOWNA } else { SW_HIDE }) };
+            }
+        }
+        unsafe {
+            RedrawWindow(
+                window,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            )
+        };
+    }
+
+    fn item_for(&self, control: HWND) -> Option<Item> {
+        self.controls
+            .borrow()
+            .iter()
+            .find(|entry| entry.0 == control)
+            .map(|entry| entry.1)
+    }
+
+    fn background_for(&self, item: Option<Item>) -> HBRUSH {
+        match item {
+            Some(item) if item.in_sidebar() => self.sidebar,
+            Some(item) if item.bounds.1 >= 75 => self.card,
+            _ => self.background,
         }
     }
 }
@@ -230,6 +380,9 @@ impl Drop for State {
             if !self.card.is_null() {
                 DeleteObject(self.card);
             }
+            if !self.sidebar.is_null() {
+                DeleteObject(self.sidebar);
+            }
         }
     }
 }
@@ -245,7 +398,6 @@ pub struct Panel {
     last_detail: String,
     last_cpu: String,
     last_enabled: Option<bool>,
-    last_prepare: Option<bool>,
 }
 
 impl Panel {
@@ -272,9 +424,12 @@ impl Panel {
                 gpu_choices: RefCell::new(Vec::new()),
                 gpu_id: RefCell::new(String::new()),
                 monitor_id: RefCell::new(monitor_id),
+                page: Cell::new(Page::Overview),
+                prepare: Cell::new(false),
                 popup: RefCell::new(None),
                 background: CreateSolidBrush(BACK),
                 card: CreateSolidBrush(CARD),
+                sidebar: CreateSolidBrush(SIDEBAR),
                 controls: RefCell::new(Vec::new()),
                 fonts: RefCell::new([null_mut(); 5]),
             });
@@ -316,7 +471,6 @@ impl Panel {
                 last_detail: String::new(),
                 last_cpu: String::new(),
                 last_enabled: None,
-                last_prepare: None,
             };
             SetWindowLongPtrW(
                 window,
@@ -330,12 +484,21 @@ impl Panel {
                 (&dark as *const i32).cast(),
                 size_of::<i32>() as u32,
             );
-            for &item in ITEMS {
+            for (owner, item) in SECTIONS
+                .iter()
+                .flat_map(|(owner, items)| items.iter().map(move |item| (*owner, *item)))
+            {
                 let label = !item.is_button();
+                let visible = item.id != PREPARE && owner.is_none_or(|page| page == Page::Overview);
+                let label_style = if matches!(item.id, DETAIL | SHORTCUT_HINT) {
+                    SS_NOPREFIX
+                } else {
+                    SS_NOPREFIX | SS_ENDELLIPSIS
+                };
                 let style = WS_CHILD
-                    | WS_VISIBLE
+                    | if visible { WS_VISIBLE } else { 0 }
                     | if label {
-                        SS_NOPREFIX | SS_ENDELLIPSIS
+                        label_style
                     } else {
                         WS_TABSTOP | BS_OWNERDRAW as u32
                     };
@@ -356,7 +519,11 @@ impl Panel {
                 if control.is_null() {
                     return Err(Error::last_os_error().to_string());
                 }
-                panel.state.controls.borrow_mut().push((control, item));
+                panel
+                    .state
+                    .controls
+                    .borrow_mut()
+                    .push((control, item, owner));
             }
             let dpi = GetDpiForWindow(window).max(96);
             let mut bounds = RECT {
@@ -376,6 +543,8 @@ impl Panel {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
             panel.state.layout(dpi);
+            panel.set_appearance(appearance);
+            panel.refresh_startup();
             let in_tray = panel.state.add_to_tray(window);
             if !start_hidden || !in_tray {
                 ShowWindow(window, SW_SHOWNORMAL);
@@ -408,10 +577,10 @@ impl Panel {
             );
             self.last_enabled = Some(enabled);
         }
-        if self.last_prepare != Some(prepare) {
+        if self.state.prepare.replace(prepare) != prepare && self.state.page.get() == Page::Overview
+        {
             let control = unsafe { GetDlgItem(self.window, PREPARE as i32) };
             unsafe { ShowWindow(control, if prepare { SW_SHOWNA } else { SW_HIDE }) };
-            self.last_prepare = Some(prepare);
         }
     }
 
@@ -437,8 +606,33 @@ impl Panel {
     }
 
     pub fn position_context(&self, corner: usize, per_game: bool) {
-        self.state.corner.set(corner);
-        self.state.per_game.set(per_game);
+        let old_corner = self.state.corner.replace(corner);
+        let old_context = self.state.per_game.replace(per_game);
+        if old_corner != corner || old_context != per_game {
+            self.update_position();
+        }
+    }
+
+    fn update_position(&self) {
+        self.update_text(
+            PICK_POSITION,
+            &format!("Posição · {}", CORNERS[self.state.corner.get()]),
+        );
+    }
+
+    pub fn shortcuts_visible(&self) -> bool {
+        self.state.page.get() == Page::Shortcuts
+    }
+
+    pub fn refresh_startup(&self) {
+        self.update_text(
+            STARTUP,
+            if startup::enabled() {
+                "Iniciar com o Windows · sim"
+            } else {
+                "Iniciar com o Windows · não"
+            },
+        );
     }
 
     pub fn monitor_id(&self) -> String {
@@ -465,12 +659,12 @@ impl Panel {
             selected.clone_into(&mut previous);
         }
         let label = match source {
-            "game" => "GPU: identificada pelo jogo",
-            "manual" => "GPU: seleção manual",
-            "activity" if !selected.is_empty() => "GPU: manual indisponível",
-            "activity" if devices.is_empty() => "GPU: indisponível",
-            "activity" => "GPU: por atividade",
-            _ => "GPU: automática",
+            "game" => "GPU · identificada pelo jogo",
+            "manual" => "GPU · seleção manual",
+            "activity" if !selected.is_empty() => "GPU · manual indisponível",
+            "activity" if devices.is_empty() => "GPU · indisponível",
+            "activity" => "GPU · por atividade",
+            _ => "GPU · automática",
         };
         let button = unsafe { GetDlgItem(self.window, GPU_MENU as i32) };
         let mut existing = [0u16; 64];
@@ -497,8 +691,27 @@ impl Panel {
 
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.appearance.set(appearance);
+        for (id, field, value) in [
+            (PICK_LAYOUT, "Layout", LAYOUTS[appearance.layout].0),
+            (PICK_THEME, "Tema", THEMES[appearance.theme].name),
+            (PICK_COLOR, "Cor", COLORS[appearance.color].0),
+            (PICK_FONT, "Fonte", FONTS[appearance.font]),
+            (PICK_SIZE, "Tamanho", SCALES[appearance.size].0),
+            (PICK_OPACITY, "Opacidade", OPACITIES[appearance.opacity].0),
+            (
+                LOW,
+                "1% low",
+                if appearance.show_low {
+                    "visível"
+                } else {
+                    "oculto"
+                },
+            ),
+        ] {
+            self.update_text(id, &format!("{field} · {value}"));
+        }
+        self.update_position();
         unsafe {
-            self.state.layout(GetDpiForWindow(self.window).max(96));
             RedrawWindow(
                 self.window,
                 null(),
@@ -551,8 +764,10 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let id = w & 0xffff;
                 if id == HIDE {
                     hide_to_tray(window, state);
-                } else if id == APPEARANCE {
-                    appearance_menu(window, state);
+                } else if let Some(page) = Page::for_navigation(id) {
+                    state.show_page(window, page);
+                } else if (PICK_LAYOUT..=PICK_OPACITY).contains(&id) {
+                    appearance_menu(window, state, id);
                 } else if id == GPU_MENU {
                     gpu_menu(window, state);
                 } else if id == CHOOSE_WINDOW {
@@ -562,7 +777,14 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 } else if shortcut_action(id).is_some()
                     || matches!(
                         id,
-                        TOGGLE | QUIT | PREPARE | CPU_HELP | UPDATE | RESET_SHORTCUTS
+                        TOGGLE
+                            | QUIT
+                            | PREPARE
+                            | CPU_HELP
+                            | UPDATE
+                            | RESET_SHORTCUTS
+                            | STARTUP
+                            | LOW
                     )
                 {
                     PostMessageW(window, ACTION, id, 0);
@@ -585,32 +807,47 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     dpi: GetDpiForWindow(window).max(96) as i32,
                     fonts: None,
                 };
-                canvas.round((24, 98, 536, 116), 18, CARD);
-                canvas.round((24, 225, 536, 120), 18, CARD);
+                canvas.fill(0, 0, WIDTH, HEIGHT, BACK);
+                canvas.fill(0, 0, SIDEBAR_WIDTH, HEIGHT, SIDEBAR);
+                canvas.fill(SIDEBAR_WIDTH - 1, 0, 1, HEIGHT, rgb(30, 39, 50));
+                let s = |v| scale(v, canvas.dpi as u32);
+                DrawIconEx(
+                    dc,
+                    s(23),
+                    s(23),
+                    state.icon,
+                    s(24),
+                    s(24),
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+                for &(x, y, width, height) in state.page.get().cards() {
+                    canvas.round((x, y, width, height), 18, rgb(39, 49, 61));
+                    canvas.round((x + 1, y + 1, width - 2, height - 2), 17, CARD);
+                }
                 EndPaint(window, &paint);
                 0
             }
             WM_CTLCOLORSTATIC => {
                 let dc = w as HDC;
-                let item = state
-                    .controls
-                    .borrow()
-                    .iter()
-                    .find(|(control, _)| *control == l as HWND)
-                    .map(|(_, item)| *item);
-                let on_card = item.is_some_and(Item::on_card);
+                let item = state.item_for(l as HWND);
                 let ink = match item.map(|item| item.font) {
                     Some(0 | 2 | 4) => WHITE,
                     Some(3) => state.appearance.get().accent(),
                     _ => MUTED,
                 };
                 SetTextColor(dc, ink);
-                SetBkColor(dc, if on_card { CARD } else { BACK });
-                if on_card {
-                    state.card as isize
+                let background = state.background_for(item);
+                let color = if background == state.sidebar {
+                    SIDEBAR
+                } else if background == state.card {
+                    CARD
                 } else {
-                    state.background as isize
-                }
+                    BACK
+                };
+                SetBkColor(dc, color);
+                background as isize
             }
             WM_MEASUREITEM => {
                 if let Some(item) = (l as *mut MEASUREITEMSTRUCT).as_mut() {
@@ -637,7 +874,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                                 .is_some_and(|menu| menu.draw(item)),
                         );
                     }
-                    draw_button(window, item, state.appearance.get());
+                    draw_button(window, item, state);
                 }
                 1
             }
@@ -673,38 +910,70 @@ pub fn shortcut_action(id: usize) -> Option<usize> {
         .then(|| id - SHORTCUT_BASE)
 }
 
-fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, appearance: Appearance) {
-    let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
+fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, state: &State) {
+    let dpi = unsafe { GetDpiForWindow(window) }.max(96);
+    let s = |v| scale(v, dpi);
     let canvas = Canvas {
         dc: item.hDC,
         dpi: 96,
         fonts: None,
     };
     let rect = item.rcItem;
-    let bounds = (
-        rect.left,
-        rect.top,
-        rect.right - rect.left,
-        rect.bottom - rect.top,
-    );
-    let on_card = matches!(item.CtlID as usize, CPU_HELP | CHOOSE_WINDOW)
-        || shortcut_action(item.CtlID as usize).is_some();
-    let primary = matches!(item.CtlID as usize, HIDE | PREPARE | CHOOSE_WINDOW);
+    let id = item.CtlID as usize;
+    let nav = Page::for_navigation(id);
+    let in_sidebar = nav.is_some() || id == HIDE;
+    let active = nav.is_some_and(|page| page == state.page.get());
+    let primary = id == CHOOSE_WINDOW;
     let pressed = item.itemState & ODS_SELECTED != 0;
-    let color = match (primary, pressed) {
-        (true, true) => blend_accent(appearance.accent()),
-        (true, false) => appearance.accent(),
-        (false, true) => rgb(61, 80, 95),
-        (false, false) => LINE,
-    };
-    let radius = (12 * dpi + 48) / 96;
-    unsafe {
-        let background = CreateSolidBrush(if on_card { CARD } else { BACK });
-        if !background.is_null() {
-            FillRect(item.hDC, &rect, background);
-            DeleteObject(background);
+    let accent = state.appearance.get().accent();
+    let color = if primary {
+        if pressed {
+            blend_accent(accent)
+        } else {
+            accent
         }
-        canvas.round(bounds, radius, color);
+    } else if pressed {
+        rgb(55, 72, 87)
+    } else if active {
+        rgb(29, 42, 52)
+    } else if in_sidebar {
+        SIDEBAR
+    } else {
+        BUTTON
+    };
+    let ink = if primary {
+        BACK
+    } else if active {
+        accent
+    } else if in_sidebar {
+        MUTED
+    } else {
+        WHITE
+    };
+    unsafe {
+        FillRect(
+            item.hDC,
+            &rect,
+            state.background_for(state.item_for(item.hwndItem)),
+        );
+        canvas.round(
+            (
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            ),
+            s(12),
+            color,
+        );
+        if active {
+            canvas.round(
+                (rect.left + s(4), rect.top + s(9), s(3), s(19)),
+                s(3),
+                accent,
+            );
+        }
+
         let mut text = [0u16; 96];
         let text_len = GetWindowTextW(item.hwndItem, text.as_mut_ptr(), text.len() as i32);
         let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
@@ -714,18 +983,50 @@ fn draw_button(window: HWND, item: &DRAWITEMSTRUCT, appearance: Appearance) {
             SelectObject(item.hDC, font)
         };
         SetBkMode(item.hDC, TRANSPARENT as i32);
-        SetTextColor(item.hDC, if primary { BACK } else { WHITE });
+        SetTextColor(item.hDC, ink);
         let mut text_rect = rect;
+        let field = (PICK_LAYOUT..=PICK_OPACITY).contains(&id);
+        if in_sidebar || field || id == MONITOR_MENU {
+            text_rect.left += s(14);
+            text_rect.right -= s(12);
+        }
+        if field || id == MONITOR_MENU {
+            let mut arrow = RECT {
+                left: rect.right - s(26),
+                right: rect.right - s(8),
+                ..rect
+            };
+            let mark = wide("⌄");
+            SetTextColor(item.hDC, MUTED);
+            DrawTextW(
+                item.hDC,
+                mark.as_ptr(),
+                1,
+                &mut arrow,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+            SetTextColor(item.hDC, ink);
+            text_rect.right -= s(18);
+        }
         DrawTextW(
             item.hDC,
             text.as_ptr(),
             text_len,
             &mut text_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            DT_VCENTER
+                | DT_SINGLELINE
+                | DT_NOPREFIX
+                | DT_END_ELLIPSIS
+                | if in_sidebar || field || id == MONITOR_MENU {
+                    DT_LEFT
+                } else {
+                    DT_CENTER
+                },
         );
         if item.itemState & ODS_FOCUS != 0 {
-            InflateRect(&mut text_rect, -4, -4);
-            DrawFocusRect(item.hDC, &text_rect);
+            let mut focus_rect = rect;
+            InflateRect(&mut focus_rect, -s(4), -s(4));
+            DrawFocusRect(item.hDC, &focus_rect);
         }
         if !previous.is_null() {
             SelectObject(item.hDC, previous);
@@ -759,69 +1060,68 @@ pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
     false
 }
 
-fn appearance_menu(window: HWND, state: &State) {
+fn appearance_menu(window: HWND, state: &State, button: usize) {
     let appearance = state.appearance.get();
+    let (title, base, selected, choices): (_, _, _, Vec<_>) = match button {
+        PICK_LAYOUT => (
+            "LAYOUT",
+            LAYOUT_BASE,
+            appearance.layout,
+            LAYOUTS.iter().map(|(label, _)| (*label, None)).collect(),
+        ),
+        PICK_POSITION => (
+            if state.per_game.get() {
+                "POSIÇÃO NESTE JOGO"
+            } else {
+                "POSIÇÃO PADRÃO"
+            },
+            CORNER_BASE,
+            state.corner.get(),
+            CORNERS.into_iter().map(|label| (label, None)).collect(),
+        ),
+        PICK_THEME => (
+            "TEMA DO OVERLAY",
+            THEME_BASE,
+            appearance.theme,
+            THEMES
+                .iter()
+                .map(|theme| (theme.name, Some(theme.card)))
+                .collect(),
+        ),
+        PICK_COLOR => (
+            "COR DE DESTAQUE",
+            COLOR_BASE,
+            appearance.color,
+            COLORS
+                .iter()
+                .map(|&(label, color)| (label, Some(color)))
+                .collect(),
+        ),
+        PICK_FONT => (
+            "FONTE",
+            FONT_BASE,
+            appearance.font,
+            FONTS.into_iter().map(|label| (label, None)).collect(),
+        ),
+        PICK_SIZE => (
+            "TAMANHO",
+            SIZE_BASE,
+            appearance.size,
+            SCALES.iter().map(|(label, _)| (*label, None)).collect(),
+        ),
+        PICK_OPACITY => (
+            "OPACIDADE",
+            OPACITY_BASE,
+            appearance.opacity,
+            OPACITIES.iter().map(|(label, _)| (*label, None)).collect(),
+        ),
+        _ => return,
+    };
     let Some(mut menu) = Popup::new(window, appearance) else {
         return;
     };
-    menu.heading("APARÊNCIA", 320);
-    menu.category(
-        "Layout",
-        LAYOUT_BASE,
-        LAYOUTS.iter().map(|(name, _)| (*name, None)),
-        appearance.layout,
-    );
-    menu.category(
-        "Tema do overlay",
-        THEME_BASE,
-        THEMES.iter().map(|theme| (theme.name, Some(theme.card))),
-        appearance.theme,
-    );
-    menu.category(
-        "Cor de destaque",
-        COLOR_BASE,
-        COLORS.iter().map(|(name, color)| (*name, Some(*color))),
-        appearance.color,
-    );
-    menu.category(
-        "Fonte",
-        FONT_BASE,
-        FONTS.map(|name| (name, None)),
-        appearance.font,
-    );
-    menu.category(
-        "Tamanho",
-        SIZE_BASE,
-        SCALES.iter().map(|(name, _)| (*name, None)),
-        appearance.size,
-    );
-    menu.category(
-        "Opacidade",
-        OPACITY_BASE,
-        OPACITIES.iter().map(|(name, _)| (*name, None)),
-        appearance.opacity,
-    );
-    let position_label = if state.per_game.get() {
-        "Posição neste jogo"
-    } else {
-        "Posição padrão"
-    };
-    menu.category(
-        position_label,
-        CORNER_BASE,
-        CORNERS.map(|name| (name, None)),
-        state.corner.get(),
-    );
-    menu.heading("EXIBIÇÃO E INICIALIZAÇÃO", 320);
-    menu.option(LOW, "Mostrar 1% low", "", 320, appearance.show_low);
-    menu.option(
-        STARTUP,
-        "Iniciar com o Windows",
-        "",
-        320,
-        startup::enabled(),
-    );
-    show_button_menu(window, state, APPEARANCE, menu);
+    menu.choices(title, base, choices, selected);
+    show_button_menu(window, state, button, menu);
 }
 
 fn gpu_menu(window: HWND, state: &State) {
