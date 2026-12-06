@@ -1,4 +1,4 @@
-# Pulso 0.12
+# Pulso 0.13
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -69,4 +69,6 @@ O binário compilado fica em `target/release/pulso.exe`. Para executá-lo a part
 
 ## Versões no GitHub
 
-O GitHub Actions compila e testa o programa no Windows a cada push e pull request. O ZIP fica disponível como artefato da execução. Ao enviar uma tag `vX.Y.Z` que corresponda à versão em `Cargo.toml`, o fluxo publica o ZIP e o instalador em **Releases**.
+O GitHub Actions compila e testa o programa no Windows a cada push em `main`, em pull requests e nas tags de versão. O ZIP fica disponível como artefato da execução. Ao enviar uma tag `vX.Y.Z` que corresponda à versão em `Cargo.toml`, o fluxo publica o ZIP e o instalador em **Releases**.
+
+O instalador e o ZIP publicados recebem uma atestação de procedência do GitHub. Para conferir um arquivo baixado, use `gh attestation verify <arquivo> --repo dhvjg5cd4v-oss/Pulso`.
