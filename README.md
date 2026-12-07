@@ -1,4 +1,4 @@
-# Pulso 0.15
+# Pulso 0.16
 
 Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
 
@@ -29,8 +29,9 @@ Se o painel indicar que a captura parou, selecione novamente o jogo com **Ctrl +
 Os menus de Aparência, GPU, Monitor e da área de notificação têm tema escuro. As opções ativas ficam marcadas, e os temas e as cores têm amostras no menu.
 
 - Em **Aparência**, escolha entre cinco temas de fundo do overlay, oito cores de destaque e cinco fontes. Você também pode ajustar o tamanho e a opacidade.
-- Em **Aparência → Layout**, escolha **Cartão vertical**, **Faixa horizontal**, **Painel amplo** ou **Compacto**. O Compacto usa cartões menores, rótulos curtos e preserva a potência ao lado do uso, os totais de RAM e VRAM e a API gráfica. O Painel amplo dá mais espaço aos números e exibe um gráfico com a métrica **Tempo do frame** ativa.
-- Em **Métricas**, use **Mostrar**, **Ocultar**, **Subir** e **Descer** para montar o overlay. Na segunda página ficam hotspot da GPU, temperatura da VRAM, clocks da GPU e da VRAM e rotação das ventoinhas. **Agrupar CPU e GPU** reúne os cartões relacionados em um clique. A ordem pode ser ajustada depois com **Subir** e **Descer**.
+- Em **Aparência → Layout**, escolha **Cartão vertical**, **Faixa horizontal**, **Painel amplo**, **Compacto** ou **Colunas CPU e GPU**. O Compacto usa cartões menores, rótulos curtos e preserva a potência ao lado do uso, os totais de RAM e VRAM e a API gráfica. O Painel amplo dá mais espaço aos números e exibe um gráfico com a métrica **Tempo do frame** ativa.
+- **Colunas CPU e GPU** coloca a CPU à esquerda e a GPU à direita, com cabeçalhos separados. FPS, tempo do frame e RAM ficam abaixo. Em **Aparência → Cores CPU/GPU**, escolha a combinação de cores. A primeira cor é da CPU e a segunda é da GPU. As cores também identificam os cartões nos outros layouts.
+- Em **Métricas**, use **Mostrar**, **Ocultar**, **Subir** e **Descer** para montar o overlay. Na segunda página ficam hotspot da GPU, temperatura da VRAM, clocks da GPU e da VRAM e rotação das ventoinhas. **Agrupar CPU e GPU** ativa o layout de colunas e reúne os cartões relacionados. A ordem pode ser ajustada depois com **Subir** e **Descer**.
 - Em **Aparência**, a prévia usa dados simulados e atualiza com as escolhas de layout, cor, fonte, escala e opacidade. **Ampliar prévia** mostra a mesma composição em uma área maior.
 - Com um jogo selecionado e a captura ativa, mudanças no monitor, layout, posição, tema, escala, opacidade e métricas são salvas no perfil do executável. Jogos ainda sem perfil usam o padrão. **Aparência → Usar padrão neste jogo** restaura os ajustes globais para o jogo ativo. Edite os ajustes sem um jogo ativo para definir o padrão.
 - **Sistema → Captura automática** acompanha, ao receber foco, os jogos que você já selecionou e cujo caminho completo o Windows conseguiu identificar. A opção vem desativada e só alterna a captura fora de benchmarks. Se um jogo mudar de pasta, selecione-o manualmente uma vez. O Pulso recupera as personalizações quando encontra um único perfil com o mesmo nome de executável e o caminho anterior já não existe.
@@ -47,6 +48,7 @@ A última sessão mostra FPS médio, 1% low e o maior tempo de frame. O 1% low u
 ## Sistema e atualizações
 
 - **Sistema → Iniciar no Windows** abre o Pulso recolhido na área de notificação ao entrar na conta atual. Se você mover o executável para outra pasta, desative e ative a opção novamente para atualizar o caminho.
+- O Pulso consulta novas versões ao iniciar e a cada seis horas enquanto estiver aberto. Se houver uma versão disponível, **Visão geral** mostra o número da versão e o botão **Atualizar Pulso**, e **Sistema** recebe um indicador. A consulta automática baixa somente as informações da versão.
 - Em **Sistema → Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. Os componentes incluídos recebem as versões do pacote, e as preferências são preservadas.
 - A consulta de versões e o download usam o GitHub público. Para migrar da edição portátil para a instalada, encerre a antiga e execute o instalador uma vez.
 

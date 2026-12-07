@@ -1,7 +1,8 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$CurrentVersion,
     [Parameter(Mandatory=$true)][int]$ParentPid,
-    [switch]$Demo
+    [switch]$Demo,
+    [switch]$CheckOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,8 +48,10 @@ function Get-InstalledDirectory {
 }
 
 try {
-    $parent = Get-Process -Id $ParentPid
-    $null = $parent.Handle
+    if (-not $CheckOnly) {
+        $parent = Get-Process -Id $ParentPid
+        $null = $parent.Handle
+    }
     try {
         $release = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Uri "https://api.github.com/repos/$repository/releases/latest" -Headers @{
             Accept = 'application/vnd.github+json'
@@ -74,6 +77,10 @@ try {
     if ($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '^sha256:([a-f0-9]{64})$' -or
         $asset[0].size -le 0 -or $asset[0].size -gt 40MB) {
         throw 'O pacote da versão está ausente ou não tem um SHA-256 verificável.'
+    }
+    if ($CheckOnly) {
+        Send-Result 'available' $version
+        return
     }
     $digest = $Matches[1]
     $stage = Join-Path $root ('.pulso-update-' + [guid]::NewGuid().ToString('N'))

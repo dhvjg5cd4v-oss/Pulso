@@ -1,8 +1,17 @@
-use crate::overlay::Canvas;
+use crate::overlay::{Canvas, rgb};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{COLORREF, RECT};
 use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::GdiPlus::*;
+
+pub(crate) fn mix(base: COLORREF, tint: COLORREF, percent: u32) -> COLORREF {
+    let channel = |shift| {
+        let from = (base >> shift) & 255u32;
+        let to = (tint >> shift) & 255u32;
+        ((from * (100 - percent) + to * percent + 50u32) / 100u32) as u8
+    };
+    rgb(channel(0), channel(8), channel(16))
+}
 
 pub(crate) struct GdiPlus(usize);
 

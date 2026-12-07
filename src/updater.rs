@@ -2,23 +2,32 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub enum UpdateEvent {
+    Available(String),
     Ready(String),
     Current,
     Error(String),
 }
 
 pub struct Update {
-    pub events: Receiver<UpdateEvent>,
+    events: Receiver<UpdateEvent>,
     input: ChildStdin,
 }
 
 impl Update {
     pub fn start(root: &Path, demo: bool) -> Result<Self, String> {
+        Self::launch(root, demo, false)
+    }
+
+    pub fn check(root: &Path) -> Result<Self, String> {
+        Self::launch(root, false, true)
+    }
+
+    fn launch(root: &Path, demo: bool, check_only: bool) -> Result<Self, String> {
         let powershell =
             PathBuf::from(std::env::var_os("SystemRoot").ok_or("Pasta do Windows indisponível.")?)
                 .join("System32/WindowsPowerShell/v1.0/powershell.exe");
@@ -51,6 +60,9 @@ impl Update {
         if demo {
             command.arg("-Demo");
         }
+        if check_only {
+            command.arg("-CheckOnly");
+        }
         let mut child = command
             .spawn()
             .map_err(|e| format!("Não foi possível iniciar o atualizador. {e}"))?;
@@ -61,6 +73,9 @@ impl Update {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 let mut fields = line.splitn(3, '|');
                 let event = match (fields.next(), fields.next(), fields.next()) {
+                    (Some("PULSO"), Some("available"), Some(version)) => {
+                        UpdateEvent::Available(version.to_owned())
+                    }
                     (Some("PULSO"), Some("ready"), Some(version)) => {
                         UpdateEvent::Ready(version.to_owned())
                     }
@@ -76,6 +91,16 @@ impl Update {
             let _ = child.wait();
         });
         Ok(Self { events, input })
+    }
+
+    pub fn poll(&self) -> Option<UpdateEvent> {
+        match self.events.try_recv() {
+            Ok(event) => Some(event),
+            Err(TryRecvError::Disconnected) => Some(UpdateEvent::Error(
+                "O atualizador foi encerrado antes de responder.".into(),
+            )),
+            Err(TryRecvError::Empty) => None,
+        }
     }
 
     pub fn confirm(&mut self) -> std::io::Result<()> {

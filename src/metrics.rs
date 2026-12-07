@@ -15,6 +15,12 @@ pub enum Metric {
     GpuFan,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HardwareGroup {
+    Cpu,
+    Gpu,
+}
+
 // Keep the metrics bitset wide enough for every card.
 const _: () = assert!(METRICS.len() <= u16::BITS as usize);
 
@@ -72,9 +78,9 @@ impl Metric {
         }
     }
 
-    fn hardware_group(self) -> Option<Self> {
+    pub fn hardware_group(self) -> Option<HardwareGroup> {
         match self {
-            Self::Cpu | Self::CpuTemperature => Some(Self::Cpu),
+            Self::Cpu | Self::CpuTemperature => Some(HardwareGroup::Cpu),
             Self::Gpu
             | Self::Vram
             | Self::GpuTemperature
@@ -82,7 +88,7 @@ impl Metric {
             | Self::VramTemperature
             | Self::GpuClock
             | Self::VramClock
-            | Self::GpuFan => Some(Self::Gpu),
+            | Self::GpuFan => Some(HardwareGroup::Gpu),
             _ => None,
         }
     }

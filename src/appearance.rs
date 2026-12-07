@@ -1,5 +1,5 @@
 use crate::{
-    metrics::{Metric, Metrics},
+    metrics::{HardwareGroup, Metric, Metrics},
     overlay::rgb,
     preferences,
 };
@@ -17,6 +17,11 @@ pub const COLORS: [(&str, COLORREF); 8] = [
 ];
 
 pub const FONTS: [&str; 5] = ["Segoe UI", "Arial", "Consolas", "Tahoma", "Verdana"];
+pub const GROUP_PALETTES: [(&str, [COLORREF; 2]); 3] = [
+    ("Azul e âmbar", [rgb(152, 205, 255), rgb(255, 207, 139)]),
+    ("Menta e lavanda", [rgb(138, 234, 211), rgb(201, 181, 255)]),
+    ("Turquesa e coral", [rgb(114, 229, 235), rgb(255, 156, 164)]),
+];
 
 pub struct Theme {
     pub name: &'static str,
@@ -72,13 +77,16 @@ pub const THEMES: [Theme; 5] = [
 
 pub const SCALES: [(&str, i32); 4] = [("85%", 85), ("100%", 100), ("115%", 115), ("130%", 130)];
 pub const OPACITIES: [(&str, u8); 4] = [("70%", 179), ("85%", 217), ("93%", 237), ("100%", 255)];
-pub const LAYOUTS: [&str; 4] = [
+pub const LAYOUTS: [&str; 5] = [
     "Cartão vertical",
     "Faixa horizontal",
     "Painel amplo",
     "Compacto",
+    "Colunas CPU e GPU",
 ];
 pub const COMPACT_LAYOUT: usize = 3;
+pub const HARDWARE_LAYOUT: usize = 4;
+pub const HARDWARE_HEADER_HEIGHT: i32 = 40;
 
 pub struct Grid {
     pub columns: i32,
@@ -89,9 +97,46 @@ pub struct Grid {
     pub top: i32,
 }
 
+pub struct HardwareColumns {
+    counts: [i32; 2],
+    height: i32,
+    general_rows: i32,
+}
+
+impl HardwareColumns {
+    pub fn bounds(&self, group: HardwareGroup, grid: &Grid) -> Option<(i32, i32, i32, i32)> {
+        if self.counts[group as usize] == 0 {
+            return None;
+        }
+        let both = self.counts.iter().all(|&count| count > 0);
+        let x = grid.margin
+            + if both {
+                group as i32 * (grid.card_width + grid.gap)
+            } else {
+                0
+            };
+        let width = if both {
+            grid.card_width
+        } else {
+            2 * grid.card_width + grid.gap
+        };
+        Some((x, grid.top, width, self.height))
+    }
+
+    pub fn general_top(&self, grid: &Grid) -> i32 {
+        grid.top
+            + if self.height > 0 {
+                self.height + grid.gap
+            } else {
+                0
+            }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Appearance {
     pub color: usize,
+    pub group_palette: usize,
     pub font: usize,
     pub theme: usize,
     pub size: usize,
@@ -106,6 +151,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             color: 0,
+            group_palette: 0,
             font: 0,
             theme: 0,
             size: 1,
@@ -121,6 +167,9 @@ impl Default for Appearance {
 impl Appearance {
     pub fn accent(self) -> COLORREF {
         COLORS[self.color].1
+    }
+    pub fn group_color(self, group: HardwareGroup) -> COLORREF {
+        GROUP_PALETTES[self.group_palette].1[group as usize]
     }
     pub fn family(self) -> &'static str {
         FONTS[self.font]
@@ -164,6 +213,14 @@ impl Appearance {
                 margin: 8,
                 top: 34,
             },
+            HARDWARE_LAYOUT => Grid {
+                columns: 2,
+                card_width: 181,
+                card_height: 42,
+                gap: 8,
+                margin: 12,
+                top: 36,
+            },
             _ => Grid {
                 columns: 2,
                 card_width: 164,
@@ -175,12 +232,46 @@ impl Appearance {
         }
     }
 
+    pub fn hardware_columns(self, grid: &Grid) -> Option<HardwareColumns> {
+        if self.layout != HARDWARE_LAYOUT {
+            return None;
+        }
+        let mut counts = [0i32; 2];
+        for metric in self.metrics.visible() {
+            if let Some(group) = metric.hardware_group() {
+                counts[group as usize] += 1;
+            }
+        }
+        let height = counts[0].max(counts[1]);
+        let height = if height == 0 {
+            0
+        } else {
+            HARDWARE_HEADER_HEIGHT + height * (grid.card_height + grid.gap)
+        };
+        let general_cards = self.metrics.count() as i32 - counts[0] - counts[1];
+        Some(HardwareColumns {
+            counts,
+            height,
+            general_rows: (general_cards + 1) / 2,
+        })
+    }
+
     pub fn dimensions(self) -> (i32, i32) {
         let grid = self.grid();
-        let rows = (self.metrics.count() as i32 + grid.columns - 1) / grid.columns;
+        let bottom = if let Some(columns) = self.hardware_columns(&grid) {
+            if columns.general_rows == 0 {
+                grid.top + columns.height
+            } else {
+                columns.general_top(&grid) + columns.general_rows * (grid.card_height + grid.gap)
+                    - grid.gap
+            }
+        } else {
+            let rows = (self.metrics.count() as i32 + grid.columns - 1) / grid.columns;
+            grid.top + rows * (grid.card_height + grid.gap) - grid.gap
+        };
         (
             2 * grid.margin + grid.columns * grid.card_width + (grid.columns - 1) * grid.gap,
-            grid.top + rows * grid.card_height + (rows - 1) * grid.gap + grid.margin,
+            bottom + grid.margin,
         )
     }
 
@@ -196,6 +287,7 @@ impl Appearance {
             };
             match key.trim() {
                 "cor" if index < COLORS.len() => settings.color = index,
+                "cores-grupos" if index < GROUP_PALETTES.len() => settings.group_palette = index,
                 "fonte" if index < FONTS.len() => settings.font = index,
                 "tema" if index < THEMES.len() => settings.theme = index,
                 "tamanho" if index < SCALES.len() => settings.size = index,
@@ -211,8 +303,9 @@ impl Appearance {
 
     pub fn encode(self) -> String {
         format!(
-            "cor={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\nlayout={}\ncanto={}\nlow={}\nmetricas={}\n",
+            "cor={}\ncores-grupos={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\nlayout={}\ncanto={}\nlow={}\nmetricas={}\n",
             self.color,
+            self.group_palette,
             self.font,
             self.theme,
             self.size,
@@ -222,5 +315,38 @@ impl Appearance {
             usize::from(self.show_low),
             self.metrics.encode(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_separate_visible_hardware_and_expand_when_one_group_is_hidden() {
+        let mut appearance = Appearance::parse(
+            "layout=4\ncores-grupos=2\nmetricas=cpu,cpu-temp,gpu,vram,gpu-hotspot,fps,frame,ram\n",
+        );
+        let grid = appearance.grid();
+        let columns = appearance.hardware_columns(&grid).unwrap();
+        let (cpu_x, top, cpu_width, height) = columns.bounds(HardwareGroup::Cpu, &grid).unwrap();
+        let (gpu_x, gpu_top, gpu_width, gpu_height) =
+            columns.bounds(HardwareGroup::Gpu, &grid).unwrap();
+        assert_eq!((top, height, cpu_width), (gpu_top, gpu_height, gpu_width));
+        assert_eq!(gpu_x - (cpu_x + cpu_width), grid.gap);
+        assert!(columns.general_top(&grid) > top + height);
+        assert_eq!(Appearance::parse(&appearance.encode()), appearance);
+        assert_ne!(
+            appearance.group_color(HardwareGroup::Cpu),
+            appearance.group_color(HardwareGroup::Gpu)
+        );
+        appearance.metrics = Metrics::decode("gpu,vram,gpu-hotspot");
+        let columns = appearance.hardware_columns(&grid).unwrap();
+        assert!(columns.bounds(HardwareGroup::Cpu, &grid).is_none());
+        let (x, y, width, height) = columns.bounds(HardwareGroup::Gpu, &grid).unwrap();
+        assert_eq!(
+            appearance.dimensions(),
+            (x + width + grid.margin, y + height + grid.margin)
+        );
     }
 }

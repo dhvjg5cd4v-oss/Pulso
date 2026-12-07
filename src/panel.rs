@@ -1,11 +1,13 @@
-use crate::appearance::{Appearance, COLORS, FONTS, LAYOUTS, OPACITIES, SCALES, THEMES};
+use crate::appearance::{
+    Appearance, COLORS, FONTS, GROUP_PALETTES, HARDWARE_LAYOUT, LAYOUTS, OPACITIES, SCALES, THEMES,
+};
 use crate::benchmark::DURATION_OPTIONS;
 use crate::displays::{self, Display};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
 use crate::metrics::{METRICS, Metrics};
 use crate::overlay::{BACK, CARD, WHITE, draw_preview, message, rgb, wide};
-use crate::ui_paint::{GdiPlus, Paint};
+use crate::ui_paint::{GdiPlus, Paint, mix};
 use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
 use std::cell::{Cell, RefCell};
@@ -41,6 +43,9 @@ const BENCHMARK_LIMIT_MENU: usize = 142;
 pub const BENCHMARK_LIMIT_BASE: usize = 5300;
 pub const CPU_HELP: usize = 106;
 pub const UPDATE: usize = 108;
+const UPDATE_OVERVIEW: usize = 143;
+const UPDATE_NOTICE: usize = 210;
+const UPDATE_SYSTEM_NOTICE: usize = 211;
 pub const RESET_SHORTCUTS: usize = 109;
 pub const SHORTCUT_BASE: usize = 110;
 const SHORTCUT_HINT: usize = 204;
@@ -54,6 +59,7 @@ const LOW: usize = 360;
 pub const STARTUP: usize = 361;
 pub const AUTO_CAPTURE: usize = 362;
 const LAYOUT_BASE: usize = 370;
+const GROUP_PALETTE_BASE: usize = 380;
 pub const GPU_BASE: usize = 400;
 const GPU_MENU: usize = 114;
 const CHOOSE_WINDOW: usize = 115;
@@ -88,6 +94,7 @@ const PICK_COLOR: usize = 133;
 const PICK_FONT: usize = 134;
 const PICK_SIZE: usize = 135;
 const PICK_OPACITY: usize = 136;
+const PICK_GROUP_PALETTE: usize = 144;
 const STATUS: usize = 201;
 const DETAIL: usize = 202;
 const CPU_DETAIL: usize = 203;
@@ -233,10 +240,18 @@ const OVERVIEW_ITEMS: &[Item] = &[
     Item::new(0, "OVERLAY", (192, 263, 427, 20), 3),
     Item::action(MONITOR_MENU, "Monitor · jogo em foco", ACTION_LEFT, 291),
     Item::action(TOGGLE, "Ocultar overlay", ACTION_RIGHT, 291),
+    Item::new(UPDATE_NOTICE, "", (ACTION_LEFT, 373, 209, 23), 1),
+    Item::action(UPDATE_OVERVIEW, "Atualizar Pulso", ACTION_RIGHT, 365),
 ];
 
 const APPEARANCE_ITEMS: &[Item] = &[
-    Item::new(0, "Aparência", (174, 18, 466, 42), 0),
+    Item::new(0, "Aparência", (174, 18, 248, 42), 0),
+    Item::new(
+        PICK_GROUP_PALETTE,
+        "Cores CPU/GPU",
+        (432, 21, 208, BUTTON_HEIGHT),
+        4,
+    ),
     Item::new(PICK_LAYOUT, "", (192, 93, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(
         PICK_POSITION,
@@ -391,6 +406,7 @@ const SYSTEM_ITEMS: &[Item] = &[
     Item::action(STARTUP, "", ACTION_LEFT, 269),
     Item::action(UPDATE, "Buscar atualizações", ACTION_RIGHT, 269),
     Item::action(AUTO_CAPTURE, "", ACTION_LEFT, 311),
+    Item::new(UPDATE_SYSTEM_NOTICE, "", (ACTION_RIGHT, 320, 209, 23), 1),
     Item::action(QUIT, "Encerrar Pulso", ACTION_RIGHT, 371),
 ];
 
@@ -556,6 +572,7 @@ mod layout_tests {
                 "Monitor · jogo em foco",
                 "Monitor · tela ausente",
                 "Faixa horizontal",
+                "Colunas CPU e GPU",
             ]) {
                 assert_width(
                     dc,
@@ -564,6 +581,12 @@ mod layout_tests {
                     dpi,
                 );
             }
+            assert_width(
+                dc,
+                "Cores CPU/GPU",
+                scale(208 - BUTTON_PADDING - 52, dpi),
+                dpi,
+            );
             unsafe {
                 SelectObject(dc, previous);
                 DeleteObject(font);
@@ -625,11 +648,42 @@ mod layout_tests {
         check_composited_page_switches(&panel);
         check_metric_toggle_paints_immediately(&panel);
         check_second_metric_page(&panel);
+        check_update_notice(&panel);
         if panel.state.tray.get() {
             hide_to_tray(window, &panel.state);
             assert_eq!(unsafe { IsWindowVisible(window) }, 0);
             restore(window, &panel.state);
             assert_ne!(unsafe { IsZoomed(window) }, 0);
+        }
+    }
+
+    fn check_update_notice(panel: &Panel) {
+        let window = panel.window;
+        unsafe {
+            SendMessageW(window, WM_COMMAND, NAV_OVERVIEW, 0);
+            let notice = GetDlgItem(window, UPDATE_NOTICE as i32);
+            let button = GetDlgItem(window, UPDATE_OVERVIEW as i32);
+            assert_eq!(IsWindowVisible(notice), 0);
+            panel.set_update(Some("99.0.0"), false);
+            assert_ne!(IsWindowVisible(notice), 0);
+            assert_ne!(IsWindowVisible(button), 0);
+            SendMessageW(window, WM_COMMAND, NAV_SYSTEM, 0);
+            assert_eq!(IsWindowVisible(notice), 0);
+            assert_ne!(
+                IsWindowVisible(GetDlgItem(window, UPDATE_SYSTEM_NOTICE as i32)),
+                0
+            );
+            SendMessageW(window, WM_COMMAND, NAV_OVERVIEW, 0);
+            SendMessageW(button, BM_CLICK, 0, 0);
+            let mut event = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut event, window, ACTION, ACTION, PM_REMOVE),
+                0
+            );
+            assert_eq!(event.wParam, UPDATE);
+            panel.set_update(None, false);
+            assert_eq!(IsWindowVisible(notice), 0);
+            assert_eq!(IsWindowVisible(button), 0);
         }
     }
 
@@ -900,6 +954,7 @@ struct State {
     page: Cell<Page>,
     metric_page: Cell<usize>,
     prepare: Cell<bool>,
+    update_available: Cell<bool>,
     benchmark_minutes: Cell<u64>,
     popup: RefCell<Option<Popup>>,
     background: HBRUSH,
@@ -912,6 +967,7 @@ struct State {
 impl State {
     fn has_item(&self, item: Item) -> bool {
         (item.id != PREPARE || self.prepare.get())
+            && (!matches!(item.id, UPDATE_NOTICE | UPDATE_OVERVIEW) || self.update_available.get())
             && item
                 .metric_row()
                 .is_none_or(|row| self.metric_page.get() * METRICS_PER_PAGE + row < METRICS.len())
@@ -1237,6 +1293,7 @@ impl Panel {
                 page: Cell::new(Page::Overview),
                 metric_page: Cell::new(0),
                 prepare: Cell::new(false),
+                update_available: Cell::new(false),
                 benchmark_minutes: Cell::new(15),
                 popup: RefCell::new(None),
                 background: CreateSolidBrush(BACK),
@@ -1301,7 +1358,8 @@ impl Panel {
                 .flat_map(|(owner, items)| items.iter().map(move |item| (*owner, *item)))
             {
                 let label = !item.is_button();
-                let visible = item.id != PREPARE && owner.is_none_or(|page| page == Page::Overview);
+                let visible =
+                    panel.state.has_item(item) && owner.is_none_or(|page| page == Page::Overview);
                 let label_style = if matches!(
                     item.id,
                     DETAIL | SHORTCUT_HINT | BENCHMARK_DETAIL | BENCHMARK_SUMMARY
@@ -1688,18 +1746,50 @@ impl Panel {
         }
     }
 
-    pub fn set_updating(&self, updating: bool) {
-        self.update_text(
-            UPDATE,
-            if updating {
-                "Buscando…"
-            } else {
-                "Buscar atualizações"
-            },
-        );
-        unsafe {
-            EnableWindow(GetDlgItem(self.window, UPDATE as i32), i32::from(!updating));
+    pub fn set_update(&self, version: Option<&str>, updating: bool) {
+        let available = version.is_some();
+        let changed = self.state.update_available.replace(available) != available;
+        let notice = version.map_or_else(String::new, |version| {
+            format!("Versão {version} disponível")
+        });
+        self.update_text_if_changed(UPDATE_NOTICE, &notice);
+        self.update_text_if_changed(UPDATE_SYSTEM_NOTICE, &notice);
+        let label = if updating {
+            "Buscando…"
+        } else if available {
+            "Atualizar Pulso"
+        } else {
+            "Buscar atualizações"
+        };
+        for button in [UPDATE, UPDATE_OVERVIEW] {
+            self.update_text_if_changed(button, label);
+            self.enable_if_changed(button, !updating);
         }
+        if changed && self.state.page.get() == Page::Overview {
+            for id in [UPDATE_NOTICE, UPDATE_OVERVIEW] {
+                unsafe {
+                    SetWindowPos(
+                        GetDlgItem(self.window, id as i32),
+                        null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOACTIVATE
+                            | SWP_NOZORDER
+                            | SWP_NOREDRAW
+                            | if available {
+                                SWP_SHOWWINDOW
+                            } else {
+                                SWP_HIDEWINDOW
+                            },
+                    );
+                }
+            }
+        }
+        redraw_panel(self.window);
     }
 
     fn update_text_if_changed(&self, id: usize, value: &str) {
@@ -1754,8 +1844,10 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     state.show_page(window, Page::Appearance);
                 } else if let Some(page) = Page::for_navigation(id) {
                     state.show_page(window, page);
-                } else if (PICK_LAYOUT..=PICK_OPACITY).contains(&id) {
+                } else if (PICK_LAYOUT..=PICK_OPACITY).contains(&id) || id == PICK_GROUP_PALETTE {
                     appearance_menu(window, state, id);
+                } else if id == UPDATE_OVERVIEW {
+                    PostMessageW(window, ACTION, UPDATE, 0);
                 } else if id == GPU_MENU {
                     gpu_menu(window, state);
                 } else if id == CHOOSE_WINDOW {
@@ -2102,7 +2194,8 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
     let active = nav.is_some_and(|section| {
         section == page || (section == Page::Appearance && page == Page::Preview)
     });
-    let primary = matches!(id, CHOOSE_WINDOW | BENCHMARK);
+    let primary = matches!(id, CHOOSE_WINDOW | BENCHMARK | UPDATE_OVERVIEW)
+        || id == UPDATE && state.update_available.get();
     let quiet = id == QUIT;
     let disabled = item.itemState & ODS_DISABLED != 0;
     let pressed = item.itemState & ODS_SELECTED != 0 && !disabled;
@@ -2188,14 +2281,49 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
                 None,
             );
         }
+        let y = rect.top + (rect.bottom - rect.top - s(8)) / 2;
+        if id == NAV_SYSTEM && state.update_available.get() {
+            shapes.rounded(
+                RECT {
+                    left: rect.right - s(18),
+                    top: y,
+                    right: rect.right - s(10),
+                    bottom: y + s(8),
+                },
+                s(4),
+                rgb(255, 207, 139),
+                None,
+            );
+        }
+        if id == PICK_GROUP_PALETTE {
+            for (index, color) in GROUP_PALETTES[state.appearance.get().group_palette]
+                .1
+                .into_iter()
+                .enumerate()
+            {
+                let right = rect.right - s(40 - index as i32 * 11);
+                shapes.rounded(
+                    RECT {
+                        left: right - s(8),
+                        top: y,
+                        right,
+                        bottom: y + s(8),
+                    },
+                    s(4),
+                    color,
+                    None,
+                );
+            }
+        }
     }
 
     let mut label = [0u16; 96];
-    let left_aligned = in_sidebar
-        || (PICK_LAYOUT..=PICK_OPACITY).contains(&id)
-        || matches!(id, GPU_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU);
     let opens_menu = (PICK_LAYOUT..=PICK_OPACITY).contains(&id)
-        || matches!(id, GPU_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU);
+        || matches!(
+            id,
+            GPU_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU | PICK_GROUP_PALETTE
+        );
+    let left_aligned = in_sidebar || opens_menu;
     unsafe {
         let text_len = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
         let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
@@ -2208,7 +2336,9 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
         SetTextColor(item.hDC, ink);
         let mut text_rect = rect;
         text_rect.left += s(if in_sidebar { 17 } else { BUTTON_PADDING });
-        text_rect.right -= s(if opens_menu {
+        text_rect.right -= s(if id == PICK_GROUP_PALETTE {
+            52
+        } else if opens_menu {
             MENU_ARROW_PADDING
         } else {
             BUTTON_PADDING
@@ -2247,18 +2377,11 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
     }
 }
 
-fn mix(base: COLORREF, tint: COLORREF, percent: u32) -> COLORREF {
-    let channel = |shift| {
-        let from = (base >> shift) & 255u32;
-        let to = (tint >> shift) & 255u32;
-        ((from * (100 - percent) + to * percent + 50u32) / 100u32) as u8
-    };
-    rgb(channel(0), channel(8), channel(16))
-}
-
 pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
     if id == GROUP_METRICS {
-        return appearance.metrics.group_hardware();
+        let changed = appearance.layout != HARDWARE_LAYOUT;
+        appearance.layout = HARDWARE_LAYOUT;
+        return appearance.metrics.group_hardware() || changed;
     }
     for (base, length, value) in [
         (COLOR_BASE, COLORS.len(), &mut appearance.color),
@@ -2267,6 +2390,11 @@ pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
         (SIZE_BASE, SCALES.len(), &mut appearance.size),
         (OPACITY_BASE, OPACITIES.len(), &mut appearance.opacity),
         (LAYOUT_BASE, LAYOUTS.len(), &mut appearance.layout),
+        (
+            GROUP_PALETTE_BASE,
+            GROUP_PALETTES.len(),
+            &mut appearance.group_palette,
+        ),
     ] {
         if (base..base + length).contains(&id) {
             *value = id - base;
@@ -2332,6 +2460,15 @@ fn appearance_menu(window: HWND, state: &State, button: usize) {
             COLORS
                 .iter()
                 .map(|&(label, color)| (label, Some(color)))
+                .collect(),
+        ),
+        PICK_GROUP_PALETTE => (
+            "CORES DE CPU E GPU",
+            GROUP_PALETTE_BASE,
+            appearance.group_palette,
+            GROUP_PALETTES
+                .iter()
+                .map(|&(label, _)| (label, None))
                 .collect(),
         ),
         PICK_FONT => (

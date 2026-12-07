@@ -24,7 +24,6 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
-use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,6 +41,8 @@ const CORNER: i32 = 18;
 const INSET: i32 = 14;
 const DISPLAYS_CHANGED: u32 = WM_APP + 5;
 const OVERLAY_TIMER: usize = 1;
+const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const UPDATE_CHECK_RETRY: Duration = Duration::from_secs(30 * 60);
 const TRACE_SESSION: &str = "Pulso";
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
@@ -362,6 +363,9 @@ pub fn run() -> Result<(), String> {
     let mut editing_shortcut = None;
     panel.set_shortcuts(&hotkeys.labels(), None);
     let mut updater = None::<Update>;
+    let mut update_check = None::<Update>;
+    let mut next_update_check = Instant::now() + Duration::from_secs(4);
+    let mut available_update = None::<String>;
     let mut capture = None::<Capture>;
     let mut league = LeagueFollow::default();
     let mut system = SystemSensors::default();
@@ -469,7 +473,9 @@ pub fn run() -> Result<(), String> {
                         match Update::start(&root, demo) {
                             Ok(update) => {
                                 updater = Some(update);
-                                panel.set_updating(true);
+                                update_check = None;
+                                next_update_check = Instant::now() + UPDATE_CHECK_INTERVAL;
+                                panel.set_update(available_update.as_deref(), true);
                             }
                             Err(error) => message(&error),
                         }
@@ -660,43 +666,63 @@ pub fn run() -> Result<(), String> {
                 }
             }
 
-            if let Some(update) = updater.as_mut() {
-                let outcome = match update.events.try_recv() {
-                    Ok(event) => Some(event),
-                    Err(TryRecvError::Disconnected) => Some(UpdateEvent::Error(
-                        "O atualizador foi encerrado antes de responder.".into(),
-                    )),
-                    Err(TryRecvError::Empty) => None,
+            if !demo
+                && updater.is_none()
+                && update_check.is_none()
+                && Instant::now() >= next_update_check
+            {
+                update_check = Update::check(&root).ok();
+                next_update_check = Instant::now() + UPDATE_CHECK_RETRY;
+            }
+            if let Some(outcome) = update_check.as_ref().and_then(Update::poll) {
+                update_check = None;
+                let notice = match outcome {
+                    UpdateEvent::Available(version) => Some(Some(version)),
+                    UpdateEvent::Current => Some(None),
+                    _ => None,
                 };
-                if let Some(outcome) = outcome {
-                    match outcome {
-                        UpdateEvent::Ready(version) => {
-                            let prompt = format!(
-                                "A versão {version} está pronta. Instalar agora e reabrir o Pulso?"
-                            );
-                            let choice = MessageBoxW(
-                                panel.window,
-                                wide(&prompt).as_ptr(),
-                                wide("Atualização do Pulso").as_ptr(),
-                                MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND,
-                            );
-                            if choice == IDYES {
-                                match update.confirm() {
-                                    Ok(()) => break,
-                                    Err(error) => message(&format!(
-                                        "Não foi possível confirmar a instalação. {error}"
-                                    )),
-                                }
+                if let Some(version) = notice {
+                    available_update = version;
+                    panel.set_update(available_update.as_deref(), false);
+                    next_update_check = Instant::now() + UPDATE_CHECK_INTERVAL;
+                }
+            }
+            if let Some(update) = updater.as_mut()
+                && let Some(outcome) = update.poll()
+            {
+                match outcome {
+                    UpdateEvent::Ready(version) => {
+                        let prompt = format!(
+                            "A versão {version} está pronta. Instalar agora e reabrir o Pulso?"
+                        );
+                        let choice = MessageBoxW(
+                            panel.window,
+                            wide(&prompt).as_ptr(),
+                            wide("Atualização do Pulso").as_ptr(),
+                            MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND,
+                        );
+                        if choice == IDYES {
+                            match update.confirm() {
+                                Ok(()) => break,
+                                Err(error) => message(&format!(
+                                    "Não foi possível confirmar a instalação. {error}"
+                                )),
                             }
                         }
-                        UpdateEvent::Current => {
-                            message("Você já está usando a versão mais recente do Pulso.")
-                        }
-                        UpdateEvent::Error(reason) => message(&reason),
+                        available_update = Some(version);
                     }
-                    updater = None;
-                    panel.set_updating(false);
+                    UpdateEvent::Current => {
+                        available_update = None;
+                        message("Você já está usando a versão mais recente do Pulso.")
+                    }
+                    UpdateEvent::Error(reason) => {
+                        next_update_check = Instant::now() + UPDATE_CHECK_RETRY;
+                        message(&reason);
+                    }
+                    UpdateEvent::Available(version) => available_update = Some(version),
                 }
+                updater = None;
+                panel.set_update(available_update.as_deref(), false);
             }
 
             if dependencies_missing {
@@ -1684,7 +1710,9 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
     let (width, height) = appearance.dimensions();
     let grid = appearance.grid();
     let dashboard = appearance.layout == 2;
-    let compact = appearance.layout == crate::appearance::COMPACT_LAYOUT;
+    let hardware_columns = appearance.hardware_columns(&grid);
+    let compact =
+        appearance.layout == crate::appearance::COMPACT_LAYOUT || hardware_columns.is_some();
     let frames = view.frames.as_ref();
     let history = frames.map_or(&[][..], |frame| frame.history.as_slice());
     let peak = history.iter().copied().max_by(f64::total_cmp);
@@ -1804,29 +1832,73 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         }
     }
 
-    for (index, field) in appearance.metrics.visible().enumerate() {
-        let index = index as i32;
-        let x = grid.margin + (index % grid.columns) * (grid.card_width + grid.gap);
-        let y = grid.top + (index / grid.columns) * (grid.card_height + grid.gap);
-        canvas.round(
-            (x, y, grid.card_width, grid.card_height),
-            if dashboard {
-                18
-            } else if compact {
-                6
-            } else {
-                12
-            },
-            theme.card,
-        );
+    use crate::metrics::HardwareGroup;
+    let h = &view.hardware;
+    let cpu = view.cpu_name.as_deref().unwrap_or("CPU");
+    let gpu = if h.gpu_name.is_empty() {
+        "GPU"
+    } else {
+        &h.gpu_name
+    };
+    let groups = [HardwareGroup::Cpu, HardwareGroup::Gpu];
+    let bounds = groups.map(|group| hardware_columns.as_ref()?.bounds(group, &grid));
+    for (group, title, model) in [
+        (HardwareGroup::Cpu, "CPU", cpu),
+        (HardwareGroup::Gpu, "GPU", gpu),
+    ] {
+        if let Some((x, y, width, height)) = bounds[group as usize] {
+            let color = appearance.group_color(group);
+            canvas.round(
+                (x, y, width, height),
+                9,
+                crate::ui_paint::mix(theme.card, color, 7),
+            );
+            canvas.round((x + 8, y + 8, 3, 23), 3, color);
+            canvas.text((x + 18, y + 4, width - 27), 14, 700, color, title);
+            if model != title {
+                canvas.text((x + 18, y + 21, width - 27), 11, 500, theme.text, model);
+            }
+        }
+    }
 
-        let h = &view.hardware;
-        let cpu = view.cpu_name.as_deref().unwrap_or("CPU");
-        let gpu = if h.gpu_name.is_empty() {
-            "GPU"
+    let general_top = hardware_columns
+        .as_ref()
+        .map_or(grid.top, |columns| columns.general_top(&grid));
+    let mut general = 0;
+    let mut group_rows = [0; 2];
+    for field in appearance.metrics.visible() {
+        let group = field.hardware_group();
+        let group_bounds =
+            group.and_then(|group| bounds[group as usize].map(|bounds| (group as usize, bounds)));
+        let (x, y, card_width) = if let Some((group, (x, top, width, _))) = group_bounds {
+            let row = &mut group_rows[group];
+            let y = top
+                + crate::appearance::HARDWARE_HEADER_HEIGHT
+                + *row * (grid.card_height + grid.gap);
+            *row += 1;
+            canvas.fill(x + 8, y - 2, width - 16, 1, theme.line);
+            (x + 5, y, width - 10)
         } else {
-            &h.gpu_name
+            let x = grid.margin + (general % grid.columns) * (grid.card_width + grid.gap);
+            let y = general_top + (general / grid.columns) * (grid.card_height + grid.gap);
+            general += 1;
+            canvas.round(
+                (x, y, grid.card_width, grid.card_height),
+                if dashboard {
+                    18
+                } else if compact {
+                    6
+                } else {
+                    12
+                },
+                theme.card,
+            );
+            if let Some(group) = group {
+                canvas.round((x + 3, y + 7, 2, 12), 2, appearance.group_color(group));
+            }
+            (x, y, grid.card_width)
         };
+        let label_color = group.map_or(theme.muted, |group| appearance.group_color(group));
         let (label, value, detail) = match field {
             Metric::Fps => (
                 "FPS",
@@ -1899,6 +1971,7 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         };
         if compact {
             let label = match field {
+                Metric::Cpu | Metric::Gpu if group_bounds.is_some() => "Uso",
                 Metric::Cpu => "CPU",
                 Metric::Gpu => "GPU",
                 Metric::CpuTemperature => "Temp. CPU",
@@ -1913,9 +1986,9 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
                 _ => "",
             };
             let left = x + 7;
-            let width = grid.card_width - 14;
+            let width = card_width - 14;
             let label_width = if detail.is_empty() { width } else { 48 };
-            canvas.text((left, y + 4, label_width), 11, 600, theme.muted, label);
+            canvas.text((left, y + 4, label_width), 11, 600, label_color, label);
             canvas.text(
                 (left, y + 17, width),
                 16,
@@ -1940,9 +2013,9 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         }
         let inner = if dashboard { 17 } else { 10 };
         let left = x + inner;
-        let text_width = grid.card_width - 2 * inner;
+        let text_width = card_width - 2 * inner;
         if field == Metric::Fps {
-            let badge = x + grid.card_width - inner - 56;
+            let badge = x + card_width - inner - 56;
             canvas.round((badge, y + 9, 56, 21), 9, theme.line);
             canvas.text((badge + 7, y + 11, 45), 11, 600, theme.text, &detail);
         }
@@ -1950,7 +2023,7 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             (left, y + if dashboard { 11 } else { 7 }, text_width),
             if dashboard { 15 } else { 11 },
             600,
-            theme.muted,
+            label_color,
             label,
         );
         canvas.text(
