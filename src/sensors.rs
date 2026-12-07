@@ -111,6 +111,7 @@ pub enum CpuPowerState {
 pub struct HardwareSensors {
     pub cpu_watts: Option<f64>,
     pub cpu_temperature: Option<f64>,
+    pub cpu_clock_mhz: Option<f64>,
     pub gpu_temperature: Option<f64>,
     pub gpu_hotspot: Option<f64>,
     pub vram_temperature: Option<f64>,
@@ -125,6 +126,26 @@ pub struct HardwareSensors {
     pub gpu_name: String,
     pub gpu_source: String,
     pub gpu_choices: Vec<(String, String)>,
+    pub cooler_fans: Vec<FanSensor>,
+    pub radiator_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanSensor {
+    pub id: String,
+    pub label: String,
+    pub rpm: Option<f64>,
+}
+
+impl HardwareSensors {
+    pub fn cooler_fan(&self, selected: &str) -> Option<&FanSensor> {
+        let id = if selected.is_empty() {
+            &self.radiator_id
+        } else {
+            selected
+        };
+        self.cooler_fans.iter().find(|fan| fan.id == id)
+    }
 }
 
 pub type HardwareFeed = Arc<Mutex<Option<(Instant, HardwareSensors)>>>;
@@ -138,7 +159,7 @@ pub fn snapshot(feed: &HardwareFeed) -> Option<HardwareSensors> {
 pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
     let fields: Vec<_> = line.split('|').collect();
     let [
-        protocol @ ("PULSO" | "PULSO2" | "PULSO3"),
+        protocol @ ("PULSO" | "PULSO2" | "PULSO3" | "PULSO4"),
         cpu,
         gpu,
         power,
@@ -165,6 +186,7 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
         }
     };
     let choices_start = match *protocol {
+        "PULSO4" => 13,
         "PULSO3" => 10,
         "PULSO2" => 5,
         _ => 3,
@@ -177,8 +199,20 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
         }
     };
     let temperature = |index| reading(index).filter(|value| *value > 0.0 && *value <= 200.0);
+    let choices = state.get(choices_start..).unwrap_or_default();
+    let (gpus, fans, radiator_id) = if *protocol == "PULSO4" {
+        let gpu_fields = state.get(12)?.parse::<usize>().ok()?.checked_mul(2)?;
+        let (gpus, fans) = choices.split_at_checked(gpu_fields)?;
+        if fans.len() % 3 != 0 {
+            return None;
+        }
+        (gpus, fans, state[11])
+    } else {
+        (choices, &[][..], "")
+    };
     Some(HardwareSensors {
         cpu_temperature: temperature(3),
+        cpu_clock_mhz: reading(10).filter(|clock| *clock > 0.0),
         gpu_temperature: temperature(4),
         gpu_hotspot: temperature(5),
         vram_temperature: temperature(6),
@@ -197,18 +231,38 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
             .map(|mib| mib / 1024.0),
         gpu_name: (*name).to_owned(),
         gpu_source: state.get(2).copied().unwrap_or_default().to_owned(),
-        gpu_choices: state
-            .get(choices_start..)
-            .unwrap_or_default()
+        gpu_choices: gpus
             .chunks_exact(2)
             .map(|pair| (pair[0].to_owned(), pair[1].to_owned()))
             .collect(),
+        cooler_fans: fans
+            .chunks_exact(3)
+            .filter(|fields| !fields[0].is_empty())
+            .map(|fields| FanSensor {
+                id: fields[0].to_owned(),
+                label: fields[1].to_owned(),
+                rpm: number(fields[2]),
+            })
+            .collect(),
+        radiator_id: radiator_id.to_owned(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_clock_and_cooler_inputs_preserve_adapter_choices_and_zero_rpm() {
+        let readings = "PULSO4|-|52|89|4096|GPU|driver|8192|manual|61.5|54|76|-|2415|1250|0|5123|/fan/0|1|/gpu/0|GPU|/fan/0|Radiator Fan|0|/fan/1|CPU Fan|1320";
+        let sensors = parse_hardware(readings).unwrap();
+        assert_eq!(sensors.cpu_clock_mhz, Some(5123.0));
+        assert_eq!(sensors.gpu_choices[0].0, "/gpu/0");
+        assert_eq!(sensors.cooler_fan("").unwrap().rpm, Some(0.0));
+        assert_eq!(sensors.cooler_fan("/fan/1").unwrap().rpm, Some(1320.0));
+        assert!(sensors.cooler_fan("/missing").is_none());
+        assert!(parse_hardware(readings.strip_suffix("|1320").unwrap()).is_none());
+    }
 
     #[test]
     fn temperature_fields_keep_the_gpu_choices_aligned() {

@@ -13,6 +13,8 @@ pub enum Metric {
     GpuClock,
     VramClock,
     GpuFan,
+    CpuClock,
+    RadiatorFan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +26,7 @@ pub enum HardwareGroup {
 // Keep the metrics bitset wide enough for every card.
 const _: () = assert!(METRICS.len() <= u16::BITS as usize);
 
-pub const METRICS: [Metric; 13] = [
+pub const METRICS: [Metric; 15] = [
     Metric::Fps,
     Metric::Frame,
     Metric::Cpu,
@@ -38,6 +40,8 @@ pub const METRICS: [Metric; 13] = [
     Metric::GpuClock,
     Metric::VramClock,
     Metric::GpuFan,
+    Metric::CpuClock,
+    Metric::RadiatorFan,
 ];
 
 impl Metric {
@@ -57,6 +61,8 @@ impl Metric {
             Self::GpuClock => "Clock da GPU",
             Self::VramClock => "Clock da VRAM",
             Self::GpuFan => "Ventoinhas da GPU",
+            Self::CpuClock => "Frequência da CPU",
+            Self::RadiatorFan => "Ventoinha do radiador",
         }
     }
 
@@ -75,12 +81,16 @@ impl Metric {
             Self::GpuClock => "gpu-clock",
             Self::VramClock => "vram-clock",
             Self::GpuFan => "gpu-fan",
+            Self::CpuClock => "cpu-clock",
+            Self::RadiatorFan => "radiator-fan",
         }
     }
 
     pub fn hardware_group(self) -> Option<HardwareGroup> {
         match self {
-            Self::Cpu | Self::CpuTemperature => Some(HardwareGroup::Cpu),
+            Self::Cpu | Self::CpuTemperature | Self::CpuClock | Self::RadiatorFan | Self::Ram => {
+                Some(HardwareGroup::Cpu)
+            }
             Self::Gpu
             | Self::Vram
             | Self::GpuTemperature
@@ -234,8 +244,8 @@ mod tests {
             [
                 Metric::Fps,
                 Metric::Cpu,
-                Metric::CpuTemperature,
                 Metric::Ram,
+                Metric::CpuTemperature,
                 Metric::Gpu,
                 Metric::GpuTemperature,
                 Metric::Vram,

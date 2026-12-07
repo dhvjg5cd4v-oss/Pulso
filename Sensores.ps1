@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Library, [int]$GameProcessId = 0, [string]$GpuId = "")
+param([Parameter(Mandatory=$true)][string]$Library, [int]$GameProcessId = 0, [string]$GpuId = "", [switch]$ReadCooler)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -32,6 +32,31 @@ function Read-Sensor($sensors, $type, $names, [switch]$Positive, [switch]$Highes
 function Format-Sensor($value) {
     if ($null -ne $value) { return $value.ToString('0.###', $culture) }
     return '-'
+}
+
+function Read-CoolerFans($devices) {
+    foreach ($device in $devices) {
+        try { $device.Update() } catch { continue }
+        foreach ($sensor in $device.Sensors) {
+            if ($sensor.SensorType.ToString() -ne 'Fan' -or $sensor.Name -match 'pump|bomba') { continue }
+            $rpm = $null
+            if ($null -ne $sensor.Value) {
+                $value = [double]$sensor.Value
+                if (-not [double]::IsNaN($value) -and -not [double]::IsInfinity($value) -and $value -ge 0) {
+                    $rpm = $value
+                }
+            }
+            $id = [string]$sensor.Identifier
+            if (-not $id -or $id -match '[\r\n|]') { continue }
+            [pscustomobject]@{
+                Id = $id
+                Label = "$($sensor.Name) - $($device.Name)" -replace '[\r\n|]', ' '
+                Rpm = $rpm
+                Radiator = $sensor.Name -match 'radiat(?:or|eur)|rad[ _-]?fan' -or
+                    ($device.Name -like '*Kraken*' -and $sensor.Name -in @('Fan', 'Fans'))
+            }
+        }
+    }
 }
 
 function Get-GpuBindings($devices) {
@@ -117,6 +142,17 @@ function Get-GameGpu($bindings) {
 
 try {
     $computer.Open()
+    $coolerDevices = @()
+    if ($ReadCooler) {
+        try { $computer.IsMotherboardEnabled = $true } catch { }
+        try { $computer.IsControllerEnabled = $true } catch { }
+        $coolerDevices = @(foreach ($device in $computer.Hardware) {
+            switch ($device.HardwareType.ToString()) {
+                'Motherboard' { $device.SubHardware }
+                'Cooler' { $device }
+            }
+        })
+    }
     $devices = @($computer.Hardware | Where-Object { $_.HardwareType.ToString() -like 'Gpu*' })
     $bindings = Get-GpuBindings $devices
     $gameGpu = $null
@@ -134,12 +170,14 @@ try {
         }
         $cpuPower = $null
         $cpuTemperature = $null
+        $cpuClock = $null
         $bestGpu = $null
         $gpus = @{}
         $choices = @()
         foreach ($device in $computer.Hardware) {
-            try { $device.Update() } catch { continue }
             $kind = $device.HardwareType.ToString()
+            if ($kind -ne 'Cpu' -and $kind -notlike 'Gpu*') { continue }
+            try { $device.Update() } catch { continue }
             $sensors = $device.Sensors
             if ($kind -eq 'Cpu') {
                 $watts = Read-Sensor $sensors 'Power' @('CPU Package', 'Package', 'CPU Package Power', 'CPU PPT') -Positive
@@ -148,6 +186,9 @@ try {
                 if ($null -ne $temperature -and ($null -eq $cpuTemperature -or $temperature -gt $cpuTemperature)) {
                     $cpuTemperature = $temperature
                 }
+                $cores = @($sensors | Where-Object { $_.Name -match '^(?:(?:CPU )?Core|[PE]-Core)(?: #[0-9]+)?$' })
+                $clock = Read-Sensor $cores 'Clock' @('*') -Positive -Highest
+                if ($null -ne $clock -and ($null -eq $cpuClock -or $clock -gt $cpuClock)) { $cpuClock = $clock }
             } elseif ($kind -like 'Gpu*') {
                 $load = Read-Sensor $sensors 'Load' @('GPU Core', 'D3D 3D', 'D3D 3D *')
                 $score = if ($null -eq $load) { -1 } else { $load }
@@ -178,15 +219,18 @@ try {
         $coreClock = Read-Sensor $sensors 'Clock' @('GPU Core')
         $memoryClock = Read-Sensor $sensors 'Clock' @('GPU Memory')
         $fanRpm = Read-Sensor $sensors 'Fan' @('*') -Highest
+        $fans = @(Read-CoolerFans $coolerDevices)
+        $radiator = $fans | Where-Object { $_.Radiator -and $null -ne $_.Rpm } | Select-Object -First 1
+        $fanFields = @(foreach ($fan in $fans) { $fan.Id; $fan.Label; Format-Sensor $fan.Rpm })
         $cpuState = if ($null -ne $cpuPower) { 'ready' }
             elseif (-not $pawnInstalled) { 'driver' }
             elseif (-not $elevated) { 'admin' }
             else { 'unsupported' }
-        $message = @('PULSO3', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
+        $message = @('PULSO4', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
             (Format-Sensor $power), (Format-Sensor $memory), $name, $cpuState, (Format-Sensor $memoryTotal), $source,
             (Format-Sensor $cpuTemperature), (Format-Sensor $temperature), (Format-Sensor $hotspot),
             (Format-Sensor $memoryTemperature), (Format-Sensor $coreClock), (Format-Sensor $memoryClock),
-            (Format-Sensor $fanRpm)) + $choices
+            (Format-Sensor $fanRpm), (Format-Sensor $cpuClock), [string]$radiator.Id, [int]($choices.Count / 2)) + $choices + $fanFields
         [Console]::WriteLine(($message -join '|'))
         Start-Sleep -Milliseconds 1000
     }

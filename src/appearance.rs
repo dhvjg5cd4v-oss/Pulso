@@ -329,6 +329,8 @@ mod tests {
         );
         let grid = appearance.grid();
         let columns = appearance.hardware_columns(&grid).unwrap();
+        assert_eq!(columns.counts, [3, 3]);
+        assert_eq!(columns.general_rows, 1);
         let (cpu_x, top, cpu_width, height) = columns.bounds(HardwareGroup::Cpu, &grid).unwrap();
         let (gpu_x, gpu_top, gpu_width, gpu_height) =
             columns.bounds(HardwareGroup::Gpu, &grid).unwrap();

@@ -7,6 +7,7 @@ use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
 use crate::metrics::{METRICS, Metrics};
 use crate::overlay::{BACK, CARD, WHITE, draw_preview, message, rgb, wide};
+use crate::sensors::FanSensor;
 use crate::ui_paint::{GdiPlus, Paint, mix};
 use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
@@ -62,6 +63,8 @@ const LAYOUT_BASE: usize = 370;
 const GROUP_PALETTE_BASE: usize = 380;
 pub const GPU_BASE: usize = 400;
 const GPU_MENU: usize = 114;
+const COOLER_MENU: usize = 145;
+const COOLER_BASE: usize = 5400;
 const CHOOSE_WINDOW: usize = 115;
 const MONITOR_MENU: usize = 116;
 const NAV_OVERVIEW: usize = 120;
@@ -398,10 +401,11 @@ const SHORTCUT_ITEMS: &[Item] = &[
 
 const SYSTEM_ITEMS: &[Item] = &[
     Item::new(0, "Sistema", (174, 18, 466, 42), 0),
-    Item::new(0, "HARDWARE", (ACTION_LEFT, 90, 430, 20), 3),
+    Item::new(0, "HARDWARE", (ACTION_LEFT, 90, 110, 20), 3),
+    Item::new(CPU_DETAIL, "", (312, 88, 310, 23), 1),
     Item::action(GPU_MENU, "GPU · automática", ACTION_LEFT, 120),
     Item::action(CPU_HELP, "Ajuda com a CPU", ACTION_RIGHT, 120),
-    Item::new(CPU_DETAIL, "", (ACTION_LEFT, 169, 430, 20), 1),
+    Item::action(COOLER_MENU, "Cooler · automático", ACTION_LEFT, 161),
     Item::new(0, "APLICATIVO", (ACTION_LEFT, 237, 430, 20), 3),
     Item::action(STARTUP, "", ACTION_LEFT, 269),
     Item::action(UPDATE, "Buscar atualizações", ACTION_RIGHT, 269),
@@ -569,6 +573,7 @@ mod layout_tests {
             }
             for label in CORNERS.into_iter().chain([
                 "GPU · manual ausente",
+                "Cooler · sensor ausente",
                 "Monitor · jogo em foco",
                 "Monitor · tela ausente",
                 "Faixa horizontal",
@@ -595,6 +600,12 @@ mod layout_tests {
             let font = panel_font(dpi, size, weight);
             assert!(!font.is_null());
             let previous = unsafe { SelectObject(dc, font) };
+            assert_width(
+                dc,
+                "Potência da CPU · requer administrador",
+                scale(310, dpi),
+                dpi,
+            );
             for layout in [smaller, expanded] {
                 for (row, metric) in METRICS.into_iter().enumerate() {
                     let rect =
@@ -703,7 +714,10 @@ mod layout_tests {
                 Metric::GpuHotspot.label()
             );
             assert_eq!(
-                IsWindowVisible(GetDlgItem(window, (METRIC_LABEL + 5) as i32)),
+                IsWindowVisible(GetDlgItem(
+                    window,
+                    (METRIC_LABEL + METRICS_PER_PAGE - 1) as i32
+                )),
                 0
             );
             SendMessageW(GetDlgItem(window, METRIC_BASE as i32), BM_CLICK, 0, 0);
@@ -719,7 +733,12 @@ mod layout_tests {
         }
         panel.change_metric_page(false);
         assert_ne!(
-            unsafe { IsWindowVisible(GetDlgItem(window, (METRIC_LABEL + 5) as i32)) },
+            unsafe {
+                IsWindowVisible(GetDlgItem(
+                    window,
+                    (METRIC_LABEL + METRICS_PER_PAGE - 1) as i32,
+                ))
+            },
             0
         );
     }
@@ -950,6 +969,10 @@ struct State {
     per_game: Cell<bool>,
     gpu_choices: RefCell<Vec<(String, String)>>,
     gpu_id: RefCell<String>,
+    cooler_choices: RefCell<Vec<FanSensor>>,
+    cooler_id: RefCell<String>,
+    cooler_enabled: Cell<bool>,
+    cooler_selection: RefCell<Option<String>>,
     monitor_id: RefCell<String>,
     page: Cell<Page>,
     metric_page: Cell<usize>,
@@ -1289,6 +1312,10 @@ impl Panel {
                 per_game: Cell::new(false),
                 gpu_choices: RefCell::new(Vec::new()),
                 gpu_id: RefCell::new(String::new()),
+                cooler_choices: RefCell::new(Vec::new()),
+                cooler_id: RefCell::new(String::new()),
+                cooler_enabled: Cell::new(false),
+                cooler_selection: RefCell::new(None),
                 monitor_id: RefCell::new(monitor_id),
                 page: Cell::new(Page::Overview),
                 metric_page: Cell::new(0),
@@ -1645,6 +1672,33 @@ impl Panel {
             .map(|(id, _)| id.clone())
     }
 
+    pub fn set_coolers(&self, devices: &[FanSensor], selected: &str, enabled: bool) {
+        self.state.cooler_enabled.set(enabled);
+        let mut choices = self.state.cooler_choices.borrow_mut();
+        if choices.as_slice() != devices {
+            choices.clear();
+            choices.extend_from_slice(devices);
+        }
+        let mut previous = self.state.cooler_id.borrow_mut();
+        if previous.as_str() != selected {
+            selected.clone_into(&mut previous);
+        }
+        let label = if selected.is_empty() {
+            "Cooler · automático"
+        } else if enabled && !devices.is_empty() && !devices.iter().any(|fan| fan.id == selected) {
+            "Cooler · sensor ausente"
+        } else {
+            "Cooler · manual"
+        };
+        self.update_text_if_changed(COOLER_MENU, label);
+    }
+
+    pub fn cooler_choice(&self, id: usize) -> Option<String> {
+        (id == COOLER_MENU)
+            .then(|| self.state.cooler_selection.borrow_mut().take())
+            .flatten()
+    }
+
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.appearance.set(appearance);
         self.update_text_if_changed(PICK_LAYOUT, LAYOUTS[appearance.layout]);
@@ -1850,6 +1904,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     PostMessageW(window, ACTION, UPDATE, 0);
                 } else if id == GPU_MENU {
                     gpu_menu(window, state);
+                } else if id == COOLER_MENU {
+                    cooler_menu(window, state);
                 } else if id == CHOOSE_WINDOW {
                     window_menu(window, state);
                 } else if id == BENCHMARK_LIMIT_MENU {
@@ -2321,7 +2377,7 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
     let opens_menu = (PICK_LAYOUT..=PICK_OPACITY).contains(&id)
         || matches!(
             id,
-            GPU_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU | PICK_GROUP_PALETTE
+            GPU_MENU | COOLER_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU | PICK_GROUP_PALETTE
         );
     let left_aligned = in_sidebar || opens_menu;
     unsafe {
@@ -2539,6 +2595,70 @@ fn gpu_menu(window: HWND, state: &State) {
     drop(choices);
     drop(selected);
     show_button_menu(window, state, GPU_MENU, menu);
+}
+
+fn cooler_menu(window: HWND, state: &State) {
+    let Some(mut menu) = Popup::new(window, state.appearance.get()) else {
+        return;
+    };
+    let width = 392;
+    let selected = state.cooler_id.borrow();
+    let choices = state.cooler_choices.borrow();
+    menu.heading("VENTOINHA DO RADIADOR", width);
+    menu.option(
+        COOLER_BASE,
+        "Automática",
+        "Sensor identificado como ventoinha do radiador",
+        width,
+        selected.is_empty(),
+    );
+    if !state.cooler_enabled.get() {
+        menu.option(
+            0,
+            "Ative Ventoinha do radiador em Métricas",
+            "Abra um jogo para ler os sensores",
+            width,
+            false,
+        );
+    } else if choices.is_empty() {
+        menu.option(
+            0,
+            "Nenhuma ventoinha detectada",
+            "A lista usa os sensores disponíveis durante a captura",
+            width,
+            false,
+        );
+    }
+    for (index, fan) in choices.iter().enumerate() {
+        let detail = fan
+            .rpm
+            .map_or_else(|| "Sem leitura".to_owned(), |rpm| format!("{rpm:.0} RPM"));
+        menu.option(
+            COOLER_BASE + 1 + index,
+            &fan.label,
+            &detail,
+            width,
+            *selected == fan.id,
+        );
+    }
+    drop(choices);
+    drop(selected);
+    let command = track_button_menu(window, state, COOLER_MENU, menu);
+    let fan = if command == COOLER_BASE {
+        Some(String::new())
+    } else {
+        command.checked_sub(COOLER_BASE + 1).and_then(|index| {
+            state
+                .cooler_choices
+                .borrow()
+                .get(index)
+                .map(|fan| fan.id.clone())
+        })
+    };
+    if let Some(fan) = fan {
+        state.cooler_selection.replace(Some(fan));
+        unsafe { PostMessageW(window, ACTION, COOLER_MENU, 0) };
+    }
 }
 
 fn window_menu(window: HWND, state: &State) {

@@ -152,7 +152,7 @@ struct SensorProcess {
 }
 
 impl SensorProcess {
-    fn start(root: &Path, pid: u32, gpu: &str) -> Option<Self> {
+    fn start(root: &Path, pid: u32, gpu: &str, read_cooler: bool) -> Option<Self> {
         let library = root.join("dependencias/LibreHardwareMonitor/LibreHardwareMonitorLib.dll");
         let script = root.join("Sensores.ps1");
         if !library.is_file() || !script.is_file() {
@@ -175,6 +175,9 @@ impl SensorProcess {
             .stdout(Stdio::piped());
         if !gpu.is_empty() {
             command.args(["-GpuId", gpu]);
+        }
+        if read_cooler {
+            command.arg("-ReadCooler");
         }
         let job = WorkerJob::new().ok()?;
         let mut child = job.spawn(&mut command).ok()?;
@@ -216,6 +219,7 @@ struct View {
     ram_gib: Option<f64>,
     ram_total_gib: Option<f64>,
     hardware: HardwareSensors,
+    cooler_id: String,
     status: String,
     game_name: String,
     recording: bool,
@@ -339,6 +343,7 @@ pub fn run() -> Result<(), String> {
     let view = RefCell::new(View {
         appearance: settings.appearance,
         cpu_name: sensors::cpu_name(),
+        cooler_id: preferences::read("cooler.txt").trim().to_owned(),
         dpi: 96,
         demo,
         ..View::default()
@@ -370,6 +375,7 @@ pub fn run() -> Result<(), String> {
     let mut league = LeagueFollow::default();
     let mut system = SystemSensors::default();
     let mut hardware = None;
+    let mut sensors_read_cooler = false;
     let mut enabled = true;
     let mut location = None;
     let mut last_target_window = null_mut();
@@ -435,6 +441,7 @@ pub fn run() -> Result<(), String> {
                 }
             }
             let mut selected_pid = None;
+            let mut reload_sensors = false;
             match event.message {
                 WM_HOTKEY if global_action == Some(EXIT) => break,
                 panel::ACTION if event.wParam == panel::QUIT => break,
@@ -644,10 +651,15 @@ pub fn run() -> Result<(), String> {
                             message(&format!("Não foi possível salvar a GPU. {error}"));
                         } else {
                             gpu_id = device;
-                            if let Some(capture) = &capture {
-                                drop(hardware.take());
-                                hardware = SensorProcess::start(&root, capture.pid, &gpu_id);
-                            }
+                            reload_sensors = true;
+                        }
+                    } else if let Some(fan) = panel.cooler_choice(event.wParam) {
+                        if let Err(error) = preferences::write("cooler.txt", &fan) {
+                            message(&format!(
+                                "Não foi possível salvar a ventoinha do radiador. {error}"
+                            ));
+                        } else {
+                            view.borrow_mut().cooler_id = fan;
                         }
                     } else if let Some(action) = panel::shortcut_action(event.wParam) {
                         editing_shortcut = Some(action);
@@ -783,14 +795,13 @@ pub fn run() -> Result<(), String> {
                 drop(capture.take());
                 drop(hardware.take());
                 if game_type != LeagueProcess::Client {
-                    let pid = target.pid;
                     match Capture::start(&presentmon, target) {
                         Ok(new_capture) => {
                             if remember && let Some(profile) = new_capture.profile.as_deref() {
                                 let _ = profiles.remember(profile);
                             }
                             capture = Some(new_capture);
-                            hardware = SensorProcess::start(&root, pid, &gpu_id);
+                            reload_sensors = true;
                         }
                         Err(error) => message(&error),
                     }
@@ -819,6 +830,16 @@ pub fn run() -> Result<(), String> {
                 );
             }
             let appearance = settings.appearance;
+            let read_cooler = appearance.metrics.shows(Metric::RadiatorFan);
+            if stopped {
+                drop(hardware.take());
+            } else if (reload_sensors || read_cooler != sensors_read_cooler)
+                && let Some(capture) = &capture
+            {
+                sensors_read_cooler = read_cooler;
+                drop(hardware.take());
+                hardware = SensorProcess::start(&root, capture.pid, &gpu_id, read_cooler);
+            }
             benchmarks.update(
                 &panel,
                 capture.as_ref(),
@@ -873,6 +894,12 @@ pub fn run() -> Result<(), String> {
                     &gpu_id,
                     &view.hardware.gpu_source,
                 );
+                let fans = if capture.is_some() && !stopped && !demo && read_cooler {
+                    view.hardware.cooler_fans.as_slice()
+                } else {
+                    &[]
+                };
+                panel.set_coolers(fans, &view.cooler_id, read_cooler);
                 update_panel(
                     &mut panel,
                     demo,
@@ -1238,7 +1265,7 @@ fn cpu_status(view: &View, capturing: bool) -> &'static str {
         match view.hardware.cpu_power_state {
             CpuPowerState::Ready => "Potência da CPU · sensor ativo",
             CpuPowerState::DriverMissing => "Potência da CPU · requer PawnIO",
-            CpuPowerState::NeedsAdministrator => "Potência da CPU · tente como administrador",
+            CpuPowerState::NeedsAdministrator => "Potência da CPU · requer administrador",
             CpuPowerState::Unavailable => "Potência da CPU · sensor indisponível",
             CpuPowerState::Unknown if !capturing => "Potência da CPU · aguardando captura",
             CpuPowerState::Unknown => "Potência da CPU · aguardando sensor",
@@ -1938,6 +1965,22 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
                 metric(h.cpu_temperature, 0, " °C"),
                 cpu.to_owned(),
             ),
+            Metric::CpuClock => (
+                "Frequência da CPU",
+                metric(h.cpu_clock_mhz.map(|mhz| mhz / 1000.0), 2, " GHz"),
+                "Núcleo mais rápido".to_owned(),
+            ),
+            Metric::RadiatorFan => {
+                let fan = h.cooler_fan(if view.demo { "" } else { &view.cooler_id });
+                (
+                    "Ventoinha do radiador",
+                    metric(fan.and_then(|sensor| sensor.rpm), 0, " RPM"),
+                    fan.map_or_else(
+                        || "Sensor indisponível".to_owned(),
+                        |sensor| sensor.label.clone(),
+                    ),
+                )
+            }
             Metric::GpuTemperature => (
                 "Temperatura da GPU",
                 metric(h.gpu_temperature, 0, " °C"),
@@ -2143,6 +2186,15 @@ fn update_demo(view: &mut View, seconds: f64) {
     view.ram_total_gib = Some(32.0);
     view.hardware.cpu_watts = Some(46.2);
     view.hardware.cpu_temperature = Some(62.0);
+    view.hardware.cpu_clock_mhz = Some(4850.0);
+    if view.hardware.cooler_fans.is_empty() {
+        view.hardware.radiator_id = "/demo/radiator".to_owned();
+        view.hardware.cooler_fans.push(sensors::FanSensor {
+            id: view.hardware.radiator_id.clone(),
+            label: "Radiador · demonstração".to_owned(),
+            rpm: Some(1240.0),
+        });
+    }
     view.hardware.gpu_temperature = Some(57.0);
     view.hardware.gpu_hotspot = Some(72.0);
     view.hardware.vram_temperature = Some(65.0);
