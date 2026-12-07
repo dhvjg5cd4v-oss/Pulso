@@ -601,6 +601,11 @@ pub fn run() -> Result<(), String> {
                         }
                     }
                 }
+                panel::ACTION
+                    if matches!(event.wParam, panel::METRIC_PREVIOUS | panel::METRIC_NEXT) =>
+                {
+                    panel.change_metric_page(event.wParam == panel::METRIC_NEXT);
+                }
                 panel::ACTION => {
                     let mut next = settings.clone();
                     let appearance_changed = if (panel::CORNER_BASE
@@ -878,13 +883,11 @@ pub fn run() -> Result<(), String> {
                 continue;
             };
             let (logical_width, logical_height) = appearance.dimensions();
-            let mut dpi = appearance.scaled_dpi(if dpi == 0 { 96 } else { dpi as i32 });
-            if appearance.layout != 0 || monitor.is_some() {
-                dpi = dpi
-                    .min((area.right - area.left) * 96 / (logical_width + 2 * INSET))
-                    .min((area.bottom - area.top) * 96 / (logical_height + 2 * INSET))
-                    .max(1);
-            }
+            let dpi = appearance
+                .scaled_dpi(if dpi == 0 { 96 } else { dpi as i32 })
+                .min((area.right - area.left) * 96 / (logical_width + 2 * INSET))
+                .min((area.bottom - area.top) * 96 / (logical_height + 2 * INSET))
+                .max(1);
             view.borrow_mut().dpi = dpi;
             let width = scale(logical_width, dpi);
             let height = scale(logical_height, dpi);
@@ -1681,12 +1684,24 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
     let (width, height) = appearance.dimensions();
     let grid = appearance.grid();
     let dashboard = appearance.layout == 2;
+    let compact = appearance.layout == crate::appearance::COMPACT_LAYOUT;
     let frames = view.frames.as_ref();
     let history = frames.map_or(&[][..], |frame| frame.history.as_slice());
     let peak = history.iter().copied().max_by(f64::total_cmp);
     canvas.fill(0, 0, width, height, theme.background);
     canvas.round(
-        (grid.margin, if dashboard { 23 } else { 17 }, 8, 8),
+        (
+            grid.margin,
+            if dashboard {
+                23
+            } else if compact {
+                14
+            } else {
+                17
+            },
+            8,
+            8,
+        ),
         8,
         if view.recording {
             rgb(255, 110, 130)
@@ -1695,7 +1710,17 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         },
     );
     canvas.text(
-        (grid.margin + 15, if dashboard { 14 } else { 12 }, 110),
+        (
+            grid.margin + 15,
+            if dashboard {
+                14
+            } else if compact {
+                9
+            } else {
+                12
+            },
+            110,
+        ),
         if dashboard { 25 } else { 14 },
         700,
         theme.text,
@@ -1750,9 +1775,19 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             canvas.chart((39, 132, width - 78, 65), history, accent, theme.line);
         }
     } else {
-        let low_width = if low.is_empty() { 0 } else { 109 };
+        let low_width = if low.is_empty() {
+            0
+        } else if compact {
+            98
+        } else {
+            109
+        };
         canvas.text(
-            (width - grid.margin - low_width, 13, low_width),
+            (
+                width - grid.margin - low_width,
+                if compact { 10 } else { 13 },
+                low_width,
+            ),
             11,
             600,
             theme.muted,
@@ -1760,7 +1795,7 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         );
         if width - low_width > 160 {
             canvas.text(
-                (80, 13, width - low_width - 94),
+                (80, if compact { 10 } else { 13 }, width - low_width - 94),
                 11,
                 500,
                 theme.muted,
@@ -1775,7 +1810,13 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         let y = grid.top + (index / grid.columns) * (grid.card_height + grid.gap);
         canvas.round(
             (x, y, grid.card_width, grid.card_height),
-            if dashboard { 18 } else { 12 },
+            if dashboard {
+                18
+            } else if compact {
+                6
+            } else {
+                12
+            },
             theme.card,
         );
 
@@ -1830,7 +1871,73 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
                 metric(h.gpu_temperature, 0, " °C"),
                 gpu.to_owned(),
             ),
+            Metric::GpuHotspot => (
+                "Hotspot da GPU",
+                metric(h.gpu_hotspot, 0, " °C"),
+                gpu.to_owned(),
+            ),
+            Metric::VramTemperature => (
+                "Temperatura da VRAM",
+                metric(h.vram_temperature, 0, " °C"),
+                gpu.to_owned(),
+            ),
+            Metric::GpuClock => (
+                "Clock da GPU",
+                metric(h.gpu_clock_mhz, 0, " MHz"),
+                gpu.to_owned(),
+            ),
+            Metric::VramClock => (
+                "Clock da VRAM",
+                metric(h.vram_clock_mhz, 0, " MHz"),
+                gpu.to_owned(),
+            ),
+            Metric::GpuFan => (
+                "Ventoinhas da GPU",
+                metric(h.gpu_fan_rpm, 0, " RPM"),
+                "Maior rotação".to_owned(),
+            ),
         };
+        if compact {
+            let label = match field {
+                Metric::Cpu => "CPU",
+                Metric::Gpu => "GPU",
+                Metric::CpuTemperature => "Temp. CPU",
+                Metric::GpuTemperature => "Temp. GPU",
+                Metric::VramTemperature => "Temp. VRAM",
+                _ => label,
+            };
+            let detail = match field {
+                Metric::Fps | Metric::Cpu | Metric::Gpu | Metric::Ram | Metric::Vram => {
+                    detail.as_str()
+                }
+                _ => "",
+            };
+            let left = x + 7;
+            let width = grid.card_width - 14;
+            let label_width = if detail.is_empty() { width } else { 48 };
+            canvas.text((left, y + 4, label_width), 11, 600, theme.muted, label);
+            canvas.text(
+                (left, y + 17, width),
+                16,
+                700,
+                if field == Metric::Fps {
+                    accent
+                } else {
+                    theme.text
+                },
+                &value,
+            );
+            if !detail.is_empty() {
+                canvas.text(
+                    (left + label_width, y + 4, width - label_width),
+                    11,
+                    600,
+                    theme.muted,
+                    detail,
+                );
+            }
+            continue;
+        }
         let inner = if dashboard { 17 } else { 10 };
         let left = x + inner;
         let text_width = grid.card_width - 2 * inner;
@@ -1964,6 +2071,11 @@ fn update_demo(view: &mut View, seconds: f64) {
     view.hardware.cpu_watts = Some(46.2);
     view.hardware.cpu_temperature = Some(62.0);
     view.hardware.gpu_temperature = Some(57.0);
+    view.hardware.gpu_hotspot = Some(72.0);
+    view.hardware.vram_temperature = Some(65.0);
+    view.hardware.gpu_clock_mhz = Some(2460.0);
+    view.hardware.vram_clock_mhz = Some(1313.0);
+    view.hardware.gpu_fan_rpm = Some(1440.0);
     view.hardware.gpu_percent = Some(92.0 + seconds.cos() * 4.0);
     view.hardware.gpu_watts = Some(175.1);
     view.hardware.vram_gib = Some(6.2);

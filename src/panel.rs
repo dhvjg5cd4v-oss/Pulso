@@ -74,7 +74,13 @@ const BENCHMARK_STATUS: usize = 207;
 const BENCHMARK_DETAIL: usize = 208;
 const BENCHMARK_SUMMARY: usize = 209;
 const METRIC_LABEL: usize = 5100;
+const METRIC_PAGE_LABEL: usize = 5110;
+pub const METRIC_PREVIOUS: usize = 5111;
+pub const METRIC_NEXT: usize = 5112;
+const GROUP_METRICS: usize = 5113;
 const METRIC_BASE: usize = 5200;
+const METRICS_PER_PAGE: usize = 8;
+const METRIC_PAGES: usize = METRICS.len().div_ceil(METRICS_PER_PAGE);
 const PICK_LAYOUT: usize = 130;
 const PICK_POSITION: usize = 131;
 const PICK_THEME: usize = 132;
@@ -147,7 +153,7 @@ impl Page {
         match self {
             Self::Overview => &[(174, 75, 466, 159), (174, 249, 466, 101)],
             Self::Appearance | Self::Preview => &[(174, 75, 466, 315)],
-            Self::Metrics => &[(174, 75, 466, 315)],
+            Self::Metrics => &[(174, 75, 466, 303)],
             Self::Benchmark => &[(174, 75, 466, 142), (174, 232, 466, 156)],
             Self::Shortcuts => &[(174, 75, 466, 297)],
             Self::System => &[(174, 75, 466, 131), (174, 222, 466, 138)],
@@ -183,6 +189,16 @@ impl Item {
 
     fn in_sidebar(self) -> bool {
         self.bounds.0 < SIDEBAR_WIDTH
+    }
+
+    fn metric_row(self) -> Option<usize> {
+        if (METRIC_BASE..METRIC_BASE + METRICS_PER_PAGE * 3).contains(&self.id) {
+            Some((self.id - METRIC_BASE) / 3)
+        } else {
+            self.id
+                .checked_sub(METRIC_LABEL)
+                .filter(|&row| row < METRICS_PER_PAGE)
+        }
     }
 }
 
@@ -255,12 +271,12 @@ const APPEARANCE_ITEMS: &[Item] = &[
     ),
 ];
 
-const METRIC_ROWS: [Item; 4 * METRICS.len()] = metric_rows();
+const METRIC_ROWS: [Item; 4 * METRICS_PER_PAGE] = metric_rows();
 
-const fn metric_rows() -> [Item; 4 * METRICS.len()] {
-    let mut items = [Item::new(0, "", (0, 0, 0, 0), 1); 4 * METRICS.len()];
+const fn metric_rows() -> [Item; 4 * METRICS_PER_PAGE] {
+    let mut items = [Item::new(0, "", (0, 0, 0, 0), 1); 4 * METRICS_PER_PAGE];
     let mut row = 0;
-    while row < METRICS.len() {
+    while row < METRICS_PER_PAGE {
         let y = 92 + row as i32 * 35;
         let base = METRIC_BASE + row * 3;
         let actions =
@@ -397,7 +413,23 @@ const SECTIONS: &[(Option<Page>, &[Item])] = &[
     ),
     (
         Some(Page::Metrics),
-        &[Item::new(0, "Métricas", (174, 18, 466, 42), 0)],
+        &[
+            Item::new(0, "Métricas", (174, 18, 248, 42), 0),
+            Item::new(
+                GROUP_METRICS,
+                "Agrupar CPU e GPU",
+                (432, 21, 208, BUTTON_HEIGHT),
+                4,
+            ),
+            Item::new(
+                METRIC_PREVIOUS,
+                "Anterior",
+                (360, 382, 91, COMPACT_HEIGHT),
+                4,
+            ),
+            Item::new(METRIC_PAGE_LABEL, "", (467, 389, 56, 23), 1),
+            Item::new(METRIC_NEXT, "Próxima", (537, 382, 91, COMPACT_HEIGHT), 4),
+        ],
     ),
     (Some(Page::Metrics), &METRIC_ROWS),
     (Some(Page::Benchmark), BENCHMARK_ITEMS),
@@ -408,6 +440,7 @@ const SECTIONS: &[(Option<Page>, &[Item])] = &[
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    use crate::metrics::Metric;
 
     #[test]
     fn system_actions_share_a_grid_at_supported_display_scales() {
@@ -541,7 +574,8 @@ mod layout_tests {
             let previous = unsafe { SelectObject(dc, font) };
             for layout in [smaller, expanded] {
                 for (row, metric) in METRICS.into_iter().enumerate() {
-                    let rect = layout.item(METRIC_ROWS[row * 4], Some(Page::Metrics));
+                    let rect =
+                        layout.item(METRIC_ROWS[row % METRICS_PER_PAGE * 4], Some(Page::Metrics));
                     assert_width(dc, metric.label(), rect.right - rect.left, dpi);
                 }
                 for &item in SHORTCUT_ITEMS
@@ -590,12 +624,50 @@ mod layout_tests {
         maximize(window);
         check_composited_page_switches(&panel);
         check_metric_toggle_paints_immediately(&panel);
+        check_second_metric_page(&panel);
         if panel.state.tray.get() {
             hide_to_tray(window, &panel.state);
             assert_eq!(unsafe { IsWindowVisible(window) }, 0);
             restore(window, &panel.state);
             assert_ne!(unsafe { IsZoomed(window) }, 0);
         }
+    }
+
+    fn check_second_metric_page(panel: &Panel) {
+        let window = panel.window;
+        panel.change_metric_page(true);
+        unsafe {
+            let mut label = [0u16; 32];
+            let length = GetDlgItemTextW(
+                window,
+                METRIC_LABEL as i32,
+                label.as_mut_ptr(),
+                label.len() as i32,
+            );
+            assert_eq!(
+                String::from_utf16_lossy(&label[..length as usize]),
+                Metric::GpuHotspot.label()
+            );
+            assert_eq!(
+                IsWindowVisible(GetDlgItem(window, (METRIC_LABEL + 5) as i32)),
+                0
+            );
+            SendMessageW(GetDlgItem(window, METRIC_BASE as i32), BM_CLICK, 0, 0);
+            let mut event = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut event, window, ACTION, ACTION, PM_REMOVE),
+                0
+            );
+            assert_eq!(event.wParam, METRIC_BASE + METRICS_PER_PAGE * 3);
+            let mut appearance = panel.state.appearance.get();
+            assert!(apply_appearance_choice(&mut appearance, event.wParam));
+            assert!(appearance.metrics.shows(Metric::GpuHotspot));
+        }
+        panel.change_metric_page(false);
+        assert_ne!(
+            unsafe { IsWindowVisible(GetDlgItem(window, (METRIC_LABEL + 5) as i32)) },
+            0
+        );
     }
 
     fn check_metric_toggle_paints_immediately(panel: &Panel) {
@@ -644,7 +716,8 @@ mod layout_tests {
                     SendMessageW(window, WM_COMMAND, page, 0);
                     let active = Page::for_navigation(page);
                     for &(control, item, owner) in panel.state.controls.borrow().iter() {
-                        let visible = owner.is_none() || (owner == active && item.id != PREPARE);
+                        let visible =
+                            owner.is_none() || (owner == active && panel.state.has_item(item));
                         assert_eq!(
                             IsWindowVisible(control) != 0,
                             visible,
@@ -781,7 +854,7 @@ impl PanelLayout {
         }
 
         let (mut x, y, mut width, height) = self.content(item.bounds);
-        if page == Some(Page::Metrics) && item.id != 0 {
+        if item.metric_row().is_some() {
             let (left, _, body_width, _) = self.content((METRIC_LEFT, 0, METRIC_CONTENT_WIDTH, 0));
             let extra = self.content_width - CONTENT_WIDTH;
             let button = METRIC_BUTTON_WIDTH + (extra / 8).min(50);
@@ -825,6 +898,7 @@ struct State {
     gpu_id: RefCell<String>,
     monitor_id: RefCell<String>,
     page: Cell<Page>,
+    metric_page: Cell<usize>,
     prepare: Cell<bool>,
     benchmark_minutes: Cell<u64>,
     popup: RefCell<Option<Popup>>,
@@ -836,6 +910,13 @@ struct State {
 }
 
 impl State {
+    fn has_item(&self, item: Item) -> bool {
+        (item.id != PREPARE || self.prepare.get())
+            && item
+                .metric_row()
+                .is_none_or(|row| self.metric_page.get() * METRICS_PER_PAGE + row < METRICS.len())
+    }
+
     fn add_to_tray(&self, window: HWND) -> bool {
         let mut data = self.tray_data(window);
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
@@ -948,7 +1029,7 @@ impl State {
         let controls = self.controls.borrow();
         let affected = controls.iter().filter_map(|&(control, item, owner)| {
             let owner = owner.filter(|&owner| owner == previous || owner == page)?;
-            let show = owner == page && (item.id != PREPARE || self.prepare.get());
+            let show = owner == page && self.has_item(item);
             if show == (unsafe { GetWindowLongW(control, GWL_STYLE) } as u32 & WS_VISIBLE != 0) {
                 return None;
             }
@@ -1154,6 +1235,7 @@ impl Panel {
                 gpu_id: RefCell::new(String::new()),
                 monitor_id: RefCell::new(monitor_id),
                 page: Cell::new(Page::Overview),
+                metric_page: Cell::new(0),
                 prepare: Cell::new(false),
                 benchmark_minutes: Cell::new(15),
                 popup: RefCell::new(None),
@@ -1527,16 +1609,74 @@ impl Panel {
             self.update_text_if_changed(id, &format!("{field} · {value}"));
         }
         self.update_position();
-        for (index, field) in appearance.metrics.order.into_iter().enumerate() {
-            let base = METRIC_BASE + index * 3;
-            let visible = appearance.metrics.shows(field);
-            self.update_text_if_changed(METRIC_LABEL + index, field.label());
+        self.refresh_metrics();
+        redraw_panel(self.window);
+    }
+
+    pub fn change_metric_page(&self, forward: bool) {
+        let current = self.state.metric_page.get();
+        let page = if forward {
+            (current + 1).min(METRIC_PAGES - 1)
+        } else {
+            current.saturating_sub(1)
+        };
+        if page != current {
+            self.state.metric_page.set(page);
+            self.refresh_metrics();
+            redraw_panel(self.window);
+        }
+    }
+
+    fn refresh_metrics(&self) {
+        let metrics = self.state.appearance.get().metrics;
+        let page = self.state.metric_page.get();
+        let offset = page * METRICS_PER_PAGE;
+        self.update_text_if_changed(
+            METRIC_PAGE_LABEL,
+            &format!("{} de {METRIC_PAGES}", page + 1),
+        );
+        self.enable_if_changed(METRIC_PREVIOUS, page > 0);
+        self.enable_if_changed(METRIC_NEXT, page + 1 < METRIC_PAGES);
+        for (row, &field) in metrics.order[offset..]
+            .iter()
+            .take(METRICS_PER_PAGE)
+            .enumerate()
+        {
+            let index = offset + row;
+            let base = METRIC_BASE + row * 3;
+            let visible = metrics.shows(field);
+            self.update_text_if_changed(METRIC_LABEL + row, field.label());
             self.update_text_if_changed(base, if visible { "Ocultar" } else { "Mostrar" });
-            self.enable_if_changed(base, !visible || appearance.metrics.count() > 1);
+            self.enable_if_changed(base, !visible || metrics.count() > 1);
             self.enable_if_changed(base + 1, index > 0);
             self.enable_if_changed(base + 2, index + 1 < METRICS.len());
         }
-        redraw_panel(self.window);
+        if self.state.page.get() == Page::Metrics {
+            for &(control, item, _) in self.state.controls.borrow().iter() {
+                if item.metric_row().is_none() {
+                    continue;
+                }
+                let show = self.state.has_item(item);
+                unsafe {
+                    if (GetWindowLongW(control, GWL_STYLE) as u32 & WS_VISIBLE != 0) != show {
+                        SetWindowPos(
+                            control,
+                            null_mut(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOACTIVATE
+                                | SWP_NOZORDER
+                                | SWP_NOREDRAW
+                                | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW },
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn enable_if_changed(&self, id: usize, enabled: bool) {
@@ -1624,8 +1764,12 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     benchmark_limit_menu(window, state);
                 } else if id == MONITOR_MENU {
                     monitor_menu(window, state);
+                } else if (METRIC_BASE..METRIC_BASE + METRICS_PER_PAGE * 3).contains(&id) {
+                    let action = id + state.metric_page.get() * METRICS_PER_PAGE * 3;
+                    if action < METRIC_BASE + METRICS.len() * 3 {
+                        PostMessageW(window, ACTION, action, 0);
+                    }
                 } else if shortcut_action(id).is_some()
-                    || (METRIC_BASE..METRIC_BASE + METRICS.len() * 3).contains(&id)
                     || matches!(
                         id,
                         TOGGLE
@@ -1640,6 +1784,9 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                             | RESTORE_PROFILE
                             | BENCHMARK
                             | OPEN_BENCHMARKS
+                            | METRIC_PREVIOUS
+                            | METRIC_NEXT
+                            | GROUP_METRICS
                     )
                 {
                     PostMessageW(window, ACTION, id, 0);
@@ -2110,6 +2257,9 @@ fn mix(base: COLORREF, tint: COLORREF, percent: u32) -> COLORREF {
 }
 
 pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
+    if id == GROUP_METRICS {
+        return appearance.metrics.group_hardware();
+    }
     for (base, length, value) in [
         (COLOR_BASE, COLORS.len(), &mut appearance.color),
         (FONT_BASE, FONTS.len(), &mut appearance.font),

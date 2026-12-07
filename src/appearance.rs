@@ -72,7 +72,13 @@ pub const THEMES: [Theme; 5] = [
 
 pub const SCALES: [(&str, i32); 4] = [("85%", 85), ("100%", 100), ("115%", 115), ("130%", 130)];
 pub const OPACITIES: [(&str, u8); 4] = [("70%", 179), ("85%", 217), ("93%", 237), ("100%", 255)];
-pub const LAYOUTS: [&str; 3] = ["Cartão vertical", "Faixa horizontal", "Painel amplo"];
+pub const LAYOUTS: [&str; 4] = [
+    "Cartão vertical",
+    "Faixa horizontal",
+    "Painel amplo",
+    "Compacto",
+];
+pub const COMPACT_LAYOUT: usize = 3;
 
 pub struct Grid {
     pub columns: i32,
@@ -131,7 +137,7 @@ impl Appearance {
     pub fn grid(self) -> Grid {
         match self.layout {
             1 => Grid {
-                columns: self.metrics.count() as i32,
+                columns: self.metrics.count().min(8) as i32,
                 card_width: 150,
                 card_height: 87,
                 gap: 8,
@@ -149,6 +155,14 @@ impl Appearance {
                 } else {
                     81
                 },
+            },
+            COMPACT_LAYOUT => Grid {
+                columns: self.metrics.count().min(2) as i32,
+                card_width: 151,
+                card_height: 42,
+                gap: 4,
+                margin: 8,
+                top: 34,
             },
             _ => Grid {
                 columns: 2,

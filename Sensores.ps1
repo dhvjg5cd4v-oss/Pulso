@@ -12,19 +12,21 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-function Read-Sensor($hardware, $type, $names, [switch]$Positive) {
+function Read-Sensor($sensors, $type, $names, [switch]$Positive, [switch]$Highest) {
+    $highestValue = $null
     foreach ($name in $names) {
-        foreach ($sensor in $hardware.Sensors) {
+        foreach ($sensor in $sensors) {
             if ($sensor.SensorType.ToString() -eq $type -and
                 $sensor.Name -like $name -and $null -ne $sensor.Value) {
                 $value = [double]$sensor.Value
                 if (-not [double]::IsNaN($value) -and -not [double]::IsInfinity($value) -and $value -ge 0 -and (-not $Positive -or $value -gt 0)) {
-                    return $value
+                    if (-not $Highest) { return $value }
+                    if ($null -eq $highestValue -or $value -gt $highestValue) { $highestValue = $value }
                 }
             }
         }
     }
-    return $null
+    return $highestValue
 }
 
 function Format-Sensor($value) {
@@ -138,23 +140,20 @@ try {
         foreach ($device in $computer.Hardware) {
             try { $device.Update() } catch { continue }
             $kind = $device.HardwareType.ToString()
+            $sensors = $device.Sensors
             if ($kind -eq 'Cpu') {
-                $watts = Read-Sensor $device 'Power' @('CPU Package', 'Package', 'CPU Package Power', 'CPU PPT') -Positive
+                $watts = Read-Sensor $sensors 'Power' @('CPU Package', 'Package', 'CPU Package Power', 'CPU PPT') -Positive
                 if ($null -ne $watts) { $cpuPower += $watts }
-                $temperature = Read-Sensor $device 'Temperature' @('CPU Package', 'Core (Tctl/Tdie)', 'Core (Tdie)', 'Core (Tctl)', 'CPU Core', 'Core Max', 'Core Average', 'CPU CCD*') -Positive
+                $temperature = Read-Sensor $sensors 'Temperature' @('CPU Package', 'Core (Tctl/Tdie)', 'Core (Tdie)', 'Core (Tctl)', 'CPU Core', 'Core Max', 'Core Average', 'CPU CCD*') -Positive
                 if ($null -ne $temperature -and ($null -eq $cpuTemperature -or $temperature -gt $cpuTemperature)) {
                     $cpuTemperature = $temperature
                 }
             } elseif ($kind -like 'Gpu*') {
-                $load = Read-Sensor $device 'Load' @('GPU Core', 'D3D 3D', 'D3D 3D *')
-                $power = Read-Sensor $device 'Power' @('GPU Total Board Power', 'GPU Board Power', 'GPU Power', 'GPU Package', 'GPU PPT')
-                $temperature = Read-Sensor $device 'Temperature' @('GPU Core', 'GPU Temperature', 'GPU Package') -Positive
-                $memory = Read-Sensor $device 'SmallData' @('GPU Memory Used', 'D3D Dedicated Memory Used')
-                $memoryTotal = Read-Sensor $device 'SmallData' @('GPU Memory Total', 'D3D Dedicated Memory Total') -Positive
+                $load = Read-Sensor $sensors 'Load' @('GPU Core', 'D3D 3D', 'D3D 3D *')
                 $score = if ($null -eq $load) { -1 } else { $load }
                 $id = [string]$device.Identifier
                 $label = $device.Name -replace '[\r\n|]', ' '
-                $gpu = @{ Name = $label; Score = $score; Load = $load; Power = $power; Temperature = $temperature; Memory = $memory; MemoryTotal = $memoryTotal }
+                $gpu = @{ Name = $label; Score = $score; Load = $load; Sensors = $sensors }
                 $gpus[$id] = $gpu
                 $choices += @($id, $label)
                 if ($null -eq $bestGpu -or $score -gt $bestGpu.Score) { $bestGpu = $gpu }
@@ -169,13 +168,25 @@ try {
             $source = 'game'
         }
         $name = if ($null -eq $bestGpu) { '' } else { $bestGpu.Name }
+        $sensors = $bestGpu.Sensors
+        $power = Read-Sensor $sensors 'Power' @('GPU Total Board Power', 'GPU Board Power', 'GPU Power', 'GPU Package', 'GPU PPT')
+        $temperature = Read-Sensor $sensors 'Temperature' @('GPU Core', 'GPU Temperature', 'GPU Package') -Positive
+        $memory = Read-Sensor $sensors 'SmallData' @('GPU Memory Used', 'D3D Dedicated Memory Used')
+        $memoryTotal = Read-Sensor $sensors 'SmallData' @('GPU Memory Total', 'D3D Dedicated Memory Total') -Positive
+        $hotspot = Read-Sensor $sensors 'Temperature' @('GPU Hot Spot', 'GPU Hotspot', 'GPU Junction') -Positive
+        $memoryTemperature = Read-Sensor $sensors 'Temperature' @('GPU Memory Junction', 'GPU Memory') -Positive
+        $coreClock = Read-Sensor $sensors 'Clock' @('GPU Core')
+        $memoryClock = Read-Sensor $sensors 'Clock' @('GPU Memory')
+        $fanRpm = Read-Sensor $sensors 'Fan' @('*') -Highest
         $cpuState = if ($null -ne $cpuPower) { 'ready' }
             elseif (-not $pawnInstalled) { 'driver' }
             elseif (-not $elevated) { 'admin' }
             else { 'unsupported' }
-        $message = @('PULSO2', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
-            (Format-Sensor $bestGpu.Power), (Format-Sensor $bestGpu.Memory), $name, $cpuState, (Format-Sensor $bestGpu.MemoryTotal), $source,
-            (Format-Sensor $cpuTemperature), (Format-Sensor $bestGpu.Temperature)) + $choices
+        $message = @('PULSO3', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
+            (Format-Sensor $power), (Format-Sensor $memory), $name, $cpuState, (Format-Sensor $memoryTotal), $source,
+            (Format-Sensor $cpuTemperature), (Format-Sensor $temperature), (Format-Sensor $hotspot),
+            (Format-Sensor $memoryTemperature), (Format-Sensor $coreClock), (Format-Sensor $memoryClock),
+            (Format-Sensor $fanRpm)) + $choices
         [Console]::WriteLine(($message -join '|'))
         Start-Sleep -Milliseconds 1000
     }

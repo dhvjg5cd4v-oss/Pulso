@@ -8,12 +8,17 @@ pub enum Metric {
     Vram,
     CpuTemperature,
     GpuTemperature,
+    GpuHotspot,
+    VramTemperature,
+    GpuClock,
+    VramClock,
+    GpuFan,
 }
 
 // Keep the metrics bitset wide enough for every card.
 const _: () = assert!(METRICS.len() <= u16::BITS as usize);
 
-pub const METRICS: [Metric; 8] = [
+pub const METRICS: [Metric; 13] = [
     Metric::Fps,
     Metric::Frame,
     Metric::Cpu,
@@ -22,6 +27,11 @@ pub const METRICS: [Metric; 8] = [
     Metric::Vram,
     Metric::CpuTemperature,
     Metric::GpuTemperature,
+    Metric::GpuHotspot,
+    Metric::VramTemperature,
+    Metric::GpuClock,
+    Metric::VramClock,
+    Metric::GpuFan,
 ];
 
 impl Metric {
@@ -36,6 +46,11 @@ impl Metric {
             Self::Vram => "VRAM",
             Self::CpuTemperature => "Temperatura da CPU",
             Self::GpuTemperature => "Temperatura da GPU",
+            Self::GpuHotspot => "Hotspot da GPU",
+            Self::VramTemperature => "Temperatura da VRAM",
+            Self::GpuClock => "Clock da GPU",
+            Self::VramClock => "Clock da VRAM",
+            Self::GpuFan => "Ventoinhas da GPU",
         }
     }
 
@@ -49,6 +64,26 @@ impl Metric {
             Self::Vram => "vram",
             Self::CpuTemperature => "cpu-temp",
             Self::GpuTemperature => "gpu-temp",
+            Self::GpuHotspot => "gpu-hotspot",
+            Self::VramTemperature => "vram-temp",
+            Self::GpuClock => "gpu-clock",
+            Self::VramClock => "vram-clock",
+            Self::GpuFan => "gpu-fan",
+        }
+    }
+
+    fn hardware_group(self) -> Option<Self> {
+        match self {
+            Self::Cpu | Self::CpuTemperature => Some(Self::Cpu),
+            Self::Gpu
+            | Self::Vram
+            | Self::GpuTemperature
+            | Self::GpuHotspot
+            | Self::VramTemperature
+            | Self::GpuClock
+            | Self::VramClock
+            | Self::GpuFan => Some(Self::Gpu),
+            _ => None,
         }
     }
 
@@ -93,6 +128,21 @@ impl Metrics {
         }
         self.mask ^= metric.bit();
         true
+    }
+
+    pub fn group_hardware(&mut self) -> bool {
+        // Keep the location of the first card in each group and the order within it.
+        let original = self.order;
+        self.order.sort_by_key(|metric| {
+            original
+                .iter()
+                .position(|&candidate| match metric.hardware_group() {
+                    Some(group) => candidate.hardware_group() == Some(group),
+                    None => candidate == *metric,
+                })
+                .expect("every metric is in the original order")
+        });
+        self.order != original
     }
 
     pub fn encode(self) -> String {
@@ -163,5 +213,31 @@ mod tests {
         assert_eq!(metrics.visible().collect::<Vec<_>>(), vec![Metric::Fps]);
         assert!(!metrics.toggle(Metric::Fps));
         assert_eq!(metrics.order, METRICS);
+    }
+
+    #[test]
+    fn upgrades_old_layouts_and_groups_hardware_without_changing_visibility() {
+        let old = "fps,cpu,ram,gpu,cpu-temp,gpu-temp,vram,frame";
+        let mut metrics = Metrics::decode(old);
+        assert_eq!(metrics.order[8], Metric::GpuHotspot);
+        assert!(!metrics.shows(Metric::GpuHotspot));
+        metrics.toggle(Metric::GpuHotspot);
+        assert!(metrics.group_hardware());
+        assert_eq!(
+            metrics.visible().collect::<Vec<_>>(),
+            [
+                Metric::Fps,
+                Metric::Cpu,
+                Metric::CpuTemperature,
+                Metric::Ram,
+                Metric::Gpu,
+                Metric::GpuTemperature,
+                Metric::Vram,
+                Metric::GpuHotspot,
+                Metric::Frame
+            ]
+        );
+        assert!(!metrics.group_hardware());
+        assert_eq!(Metrics::decode(&metrics.encode()), metrics);
     }
 }
