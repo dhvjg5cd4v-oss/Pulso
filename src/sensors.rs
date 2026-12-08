@@ -124,6 +124,8 @@ pub struct HardwareSensors {
     pub vram_gib: Option<f64>,
     pub vram_total_gib: Option<f64>,
     pub gpu_name: String,
+    pub gpu_id: String,
+    pub thermal_limits: [Option<f64>; 4],
     pub gpu_source: String,
     pub gpu_choices: Vec<(String, String)>,
     pub cooler_fans: Vec<FanSensor>,
@@ -159,7 +161,7 @@ pub fn snapshot(feed: &HardwareFeed) -> Option<HardwareSensors> {
 pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
     let fields: Vec<_> = line.split('|').collect();
     let [
-        protocol @ ("PULSO" | "PULSO2" | "PULSO3" | "PULSO4"),
+        protocol @ ("PULSO" | "PULSO2" | "PULSO3" | "PULSO4" | "PULSO5"),
         cpu,
         gpu,
         power,
@@ -186,6 +188,7 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
         }
     };
     let choices_start = match *protocol {
+        "PULSO5" => 18,
         "PULSO4" => 13,
         "PULSO3" => 10,
         "PULSO2" => 5,
@@ -200,8 +203,12 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
     };
     let temperature = |index| reading(index).filter(|value| *value > 0.0 && *value <= 200.0);
     let choices = state.get(choices_start..).unwrap_or_default();
-    let (gpus, fans, radiator_id) = if *protocol == "PULSO4" {
-        let gpu_fields = state.get(12)?.parse::<usize>().ok()?.checked_mul(2)?;
+    let (gpus, fans, radiator_id) = if matches!(*protocol, "PULSO4" | "PULSO5") {
+        let gpu_fields = state
+            .get(choices_start - 1)?
+            .parse::<usize>()
+            .ok()?
+            .checked_mul(2)?;
         let (gpus, fans) = choices.split_at_checked(gpu_fields)?;
         if fans.len() % 3 != 0 {
             return None;
@@ -230,6 +237,18 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
             .filter(|mib| *mib > 0.0)
             .map(|mib| mib / 1024.0),
         gpu_name: (*name).to_owned(),
+        gpu_id: if *protocol == "PULSO5" {
+            state[16].to_owned()
+        } else {
+            String::new()
+        },
+        thermal_limits: if *protocol == "PULSO5" {
+            std::array::from_fn(|index| {
+                reading(12 + index).filter(|limit| (40.0..=150.0).contains(limit))
+            })
+        } else {
+            [None; 4]
+        },
         gpu_source: state.get(2).copied().unwrap_or_default().to_owned(),
         gpu_choices: gpus
             .chunks_exact(2)
@@ -251,6 +270,22 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thermal_limits_belong_to_the_selected_adapter_and_sensor() {
+        let reading = "PULSO5|43|52|89|4096|GPU|ready|8192|manual|61.5|54|76|70|2415|1250|900|5123|/fan/0|95|89|-|110|/gpu/0 PCI A|1|/gpu/0|GPU|/fan/0|Radiator Fan|1120";
+        let sensors = parse_hardware(reading).unwrap();
+        assert_eq!(
+            sensors.thermal_limits,
+            [Some(95.0), Some(89.0), None, Some(110.0)]
+        );
+        assert_eq!(sensors.gpu_id, "/gpu/0 PCI A");
+        assert_eq!(
+            sensors.gpu_choices,
+            [("/gpu/0".to_owned(), "GPU".to_owned())]
+        );
+        assert_eq!(sensors.cooler_fan("").unwrap().rpm, Some(1120.0));
+    }
 
     #[test]
     fn cpu_clock_and_cooler_inputs_preserve_adapter_choices_and_zero_rpm() {

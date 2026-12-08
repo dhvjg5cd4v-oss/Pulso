@@ -12,7 +12,7 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-function Read-Sensor($sensors, $type, $names, [switch]$Positive, [switch]$Highest) {
+function Read-Sensor($sensors, $type, $names, [switch]$Positive, [switch]$Highest, [switch]$WithSensor) {
     $highestValue = $null
     foreach ($name in $names) {
         foreach ($sensor in $sensors) {
@@ -20,7 +20,10 @@ function Read-Sensor($sensors, $type, $names, [switch]$Positive, [switch]$Highes
                 $sensor.Name -like $name -and $null -ne $sensor.Value) {
                 $value = [double]$sensor.Value
                 if (-not [double]::IsNaN($value) -and -not [double]::IsInfinity($value) -and $value -ge 0 -and (-not $Positive -or $value -gt 0)) {
-                    if (-not $Highest) { return $value }
+                    if (-not $Highest) {
+                        if ($WithSensor) { return $sensor }
+                        return $value
+                    }
                     if ($null -eq $highestValue -or $value -gt $highestValue) { $highestValue = $value }
                 }
             }
@@ -32,6 +35,61 @@ function Read-Sensor($sensors, $type, $names, [switch]$Positive, [switch]$Highes
 function Format-Sensor($value) {
     if ($null -ne $value) { return $value.ToString('0.###', $culture) }
     return '-'
+}
+
+function Read-ThermalLimit($sensor) {
+    if ($null -eq $sensor) { return $null }
+    $tjmax = $sensor.Parameters | Where-Object { $_.Name -match '^TjMax\b' } | Select-Object -First 1
+    foreach ($limit in @($tjmax.Value, $sensor.CriticalHighLimit, $sensor.HighLimit)) {
+        if ($null -ne $limit -and $limit -ge 40 -and $limit -le 150) { return [double]$limit }
+    }
+    return $null
+}
+
+function Get-NvidiaThermalLimits($devices) {
+    $limits = @{}
+    $nvidia = @($devices | Where-Object { $_.HardwareType.ToString() -eq 'GpuNvidia' })
+    if ($nvidia.Count -eq 0) { return $limits }
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class PulsoThermal {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandle(string name);
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetProcAddress(IntPtr module, string name);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int GetThreshold(IntPtr device, uint type, out uint value);
+
+    public static double? Read(IntPtr device, uint type) {
+        IntPtr module = GetModuleHandle("nvml.dll");
+        if (module == IntPtr.Zero || device == IntPtr.Zero) return null;
+        IntPtr function = GetProcAddress(module, "nvmlDeviceGetTemperatureThreshold");
+        if (function == IntPtr.Zero) return null;
+        var read = (GetThreshold)Marshal.GetDelegateForFunctionPointer(function, typeof(GetThreshold));
+        uint limit;
+        if (read(device, type, out limit) != 0 || limit < 40 || limit > 150) return null;
+        return (double)limit;
+    }
+}
+'@
+        foreach ($device in $nvidia) {
+            # Use the exact NVML adapter already opened by the bundled LibreHardwareMonitor.
+            $field = $device.GetType().GetField('_nvmlDevice', [Reflection.BindingFlags]'Instance,NonPublic')
+            if ($null -eq $field) { continue }
+            $handle = $field.GetValue($device)
+            if ($null -eq $handle) { continue }
+            $limits[[string]$device.Identifier] = @{
+                Core = [PulsoThermal]::Read($handle.Handle, 3) # NVML GPU_MAX
+                Memory = [PulsoThermal]::Read($handle.Handle, 4) # NVML MEM_MAX
+            }
+        }
+    } catch {
+        # A driver or board without thresholds can still provide temperatures.
+    }
+    return $limits
 }
 
 function Read-CoolerFans($devices) {
@@ -155,6 +213,7 @@ try {
     }
     $devices = @($computer.Hardware | Where-Object { $_.HardwareType.ToString() -like 'Gpu*' })
     $bindings = Get-GpuBindings $devices
+    $gpuLimits = Get-NvidiaThermalLimits $devices
     $gameGpu = $null
     $nextGpuQuery = [DateTime]::MinValue
     while ($true) {
@@ -170,6 +229,7 @@ try {
         }
         $cpuPower = $null
         $cpuTemperature = $null
+        $cpuThermalLimit = $null
         $cpuClock = $null
         $bestGpu = $null
         $gpus = @{}
@@ -182,9 +242,10 @@ try {
             if ($kind -eq 'Cpu') {
                 $watts = Read-Sensor $sensors 'Power' @('CPU Package', 'Package', 'CPU Package Power', 'CPU PPT') -Positive
                 if ($null -ne $watts) { $cpuPower += $watts }
-                $temperature = Read-Sensor $sensors 'Temperature' @('CPU Package', 'Core (Tctl/Tdie)', 'Core (Tdie)', 'Core (Tctl)', 'CPU Core', 'Core Max', 'Core Average', 'CPU CCD*') -Positive
-                if ($null -ne $temperature -and ($null -eq $cpuTemperature -or $temperature -gt $cpuTemperature)) {
-                    $cpuTemperature = $temperature
+                $temperature = Read-Sensor $sensors 'Temperature' @('CPU Package', 'Core (Tctl/Tdie)', 'Core (Tdie)', 'Core (Tctl)', 'CPU Core', 'Core Max', 'Core Average', 'CPU CCD*') -Positive -WithSensor
+                if ($null -ne $temperature -and ($null -eq $cpuTemperature -or $temperature.Value -gt $cpuTemperature)) {
+                    $cpuTemperature = [double]$temperature.Value
+                    $cpuThermalLimit = Read-ThermalLimit $temperature
                 }
                 $cores = @($sensors | Where-Object { $_.Name -match '^(?:(?:CPU )?Core|[PE]-Core)(?: #[0-9]+)?$' })
                 $clock = Read-Sensor $cores 'Clock' @('*') -Positive -Highest
@@ -194,7 +255,8 @@ try {
                 $score = if ($null -eq $load) { -1 } else { $load }
                 $id = [string]$device.Identifier
                 $label = $device.Name -replace '[\r\n|]', ' '
-                $gpu = @{ Name = $label; Score = $score; Load = $load; Sensors = $sensors }
+                $hardwareKey = "$id $($device.DeviceId)" -replace '[\r\n|\t]', ' '
+                $gpu = @{ Id = $id; Key = $hardwareKey; Name = $label; Score = $score; Load = $load; Sensors = $sensors }
                 $gpus[$id] = $gpu
                 $choices += @($id, $label)
                 if ($null -eq $bestGpu -or $score -gt $bestGpu.Score) { $bestGpu = $gpu }
@@ -211,11 +273,16 @@ try {
         $name = if ($null -eq $bestGpu) { '' } else { $bestGpu.Name }
         $sensors = $bestGpu.Sensors
         $power = Read-Sensor $sensors 'Power' @('GPU Total Board Power', 'GPU Board Power', 'GPU Power', 'GPU Package', 'GPU PPT')
-        $temperature = Read-Sensor $sensors 'Temperature' @('GPU Core', 'GPU Temperature', 'GPU Package') -Positive
+        $temperature = Read-Sensor $sensors 'Temperature' @('GPU Core', 'GPU Temperature', 'GPU Package') -Positive -WithSensor
         $memory = Read-Sensor $sensors 'SmallData' @('GPU Memory Used', 'D3D Dedicated Memory Used')
         $memoryTotal = Read-Sensor $sensors 'SmallData' @('GPU Memory Total', 'D3D Dedicated Memory Total') -Positive
-        $hotspot = Read-Sensor $sensors 'Temperature' @('GPU Hot Spot', 'GPU Hotspot', 'GPU Junction') -Positive
-        $memoryTemperature = Read-Sensor $sensors 'Temperature' @('GPU Memory Junction', 'GPU Memory') -Positive
+        $hotspot = Read-Sensor $sensors 'Temperature' @('GPU Hot Spot', 'GPU Hotspot', 'GPU Junction') -Positive -WithSensor
+        $memoryTemperature = Read-Sensor $sensors 'Temperature' @('GPU Memory Junction', 'GPU Memory') -Positive -WithSensor
+        $gpuThermal = if ($bestGpu) { $gpuLimits[$bestGpu.Id] }
+        $coreLimit = Read-ThermalLimit $temperature
+        if ($null -eq $coreLimit) { $coreLimit = $gpuThermal.Core }
+        $memoryLimit = Read-ThermalLimit $memoryTemperature
+        if ($null -eq $memoryLimit) { $memoryLimit = $gpuThermal.Memory }
         $coreClock = Read-Sensor $sensors 'Clock' @('GPU Core')
         $memoryClock = Read-Sensor $sensors 'Clock' @('GPU Memory')
         $fanRpm = Read-Sensor $sensors 'Fan' @('*') -Highest
@@ -226,11 +293,13 @@ try {
             elseif (-not $pawnInstalled) { 'driver' }
             elseif (-not $elevated) { 'admin' }
             else { 'unsupported' }
-        $message = @('PULSO4', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
+        $message = @('PULSO5', (Format-Sensor $cpuPower), (Format-Sensor $bestGpu.Load),
             (Format-Sensor $power), (Format-Sensor $memory), $name, $cpuState, (Format-Sensor $memoryTotal), $source,
-            (Format-Sensor $cpuTemperature), (Format-Sensor $temperature), (Format-Sensor $hotspot),
-            (Format-Sensor $memoryTemperature), (Format-Sensor $coreClock), (Format-Sensor $memoryClock),
-            (Format-Sensor $fanRpm), (Format-Sensor $cpuClock), [string]$radiator.Id, [int]($choices.Count / 2)) + $choices + $fanFields
+            (Format-Sensor $cpuTemperature), (Format-Sensor $temperature.Value), (Format-Sensor $hotspot.Value),
+            (Format-Sensor $memoryTemperature.Value), (Format-Sensor $coreClock), (Format-Sensor $memoryClock),
+            (Format-Sensor $fanRpm), (Format-Sensor $cpuClock), [string]$radiator.Id,
+            (Format-Sensor $cpuThermalLimit), (Format-Sensor $coreLimit), (Format-Sensor (Read-ThermalLimit $hotspot)),
+            (Format-Sensor $memoryLimit), [string]$bestGpu.Key, [int]($choices.Count / 2)) + $choices + $fanFields
         [Console]::WriteLine(($message -join '|'))
         Start-Sleep -Milliseconds 1000
     }

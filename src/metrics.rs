@@ -46,6 +46,17 @@ pub const METRICS: [Metric; 15] = [
 
 impl Metric {
     #[cfg(windows)]
+    pub fn thermal_slot(self) -> Option<usize> {
+        match self {
+            Self::CpuTemperature => Some(0),
+            Self::GpuTemperature => Some(1),
+            Self::GpuHotspot => Some(2),
+            Self::VramTemperature => Some(3),
+            _ => None,
+        }
+    }
+
+    #[cfg(windows)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Fps => "FPS",

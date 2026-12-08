@@ -87,6 +87,7 @@ pub const LAYOUTS: [&str; 5] = [
 pub const COMPACT_LAYOUT: usize = 3;
 pub const HARDWARE_LAYOUT: usize = 4;
 pub const HARDWARE_HEADER_HEIGHT: i32 = 40;
+pub const GRAPH_HEIGHT: i32 = 24;
 
 pub struct Grid {
     pub columns: i32,
@@ -144,6 +145,7 @@ pub struct Appearance {
     pub layout: usize,
     pub corner: usize,
     pub show_low: bool,
+    pub show_graphs: bool,
     pub metrics: Metrics,
 }
 
@@ -159,6 +161,7 @@ impl Default for Appearance {
             layout: 0,
             corner: 0,
             show_low: false,
+            show_graphs: false,
             metrics: Metrics::default(),
         }
     }
@@ -184,7 +187,7 @@ impl Appearance {
         OPACITIES[self.opacity].1
     }
     pub fn grid(self) -> Grid {
-        match self.layout {
+        let mut grid = match self.layout {
             1 => Grid {
                 columns: self.metrics.count().min(8) as i32,
                 card_width: 150,
@@ -229,7 +232,11 @@ impl Appearance {
                 margin: 14,
                 top: 40,
             },
+        };
+        if self.show_graphs {
+            grid.card_height += GRAPH_HEIGHT;
         }
+        grid
     }
 
     pub fn hardware_columns(self, grid: &Grid) -> Option<HardwareColumns> {
@@ -295,6 +302,7 @@ impl Appearance {
                 "layout" if index < LAYOUTS.len() => settings.layout = index,
                 "canto" if index < preferences::CORNERS.len() => settings.corner = index,
                 "low" => settings.show_low = index == 1,
+                "graficos" => settings.show_graphs = index == 1,
                 _ => {}
             }
         }
@@ -303,7 +311,7 @@ impl Appearance {
 
     pub fn encode(self) -> String {
         format!(
-            "cor={}\ncores-grupos={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\nlayout={}\ncanto={}\nlow={}\nmetricas={}\n",
+            "cor={}\ncores-grupos={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\nlayout={}\ncanto={}\nlow={}\ngraficos={}\nmetricas={}\n",
             self.color,
             self.group_palette,
             self.font,
@@ -313,6 +321,7 @@ impl Appearance {
             self.layout,
             self.corner,
             usize::from(self.show_low),
+            usize::from(self.show_graphs),
             self.metrics.encode(),
         )
     }

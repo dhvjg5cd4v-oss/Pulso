@@ -87,6 +87,8 @@ const METRIC_PAGE_LABEL: usize = 5110;
 pub const METRIC_PREVIOUS: usize = 5111;
 pub const METRIC_NEXT: usize = 5112;
 const GROUP_METRICS: usize = 5113;
+const GRAPH_METRICS: usize = 5114;
+pub const THERMAL_LIMITS: usize = 146;
 const METRIC_BASE: usize = 5200;
 const METRICS_PER_PAGE: usize = 8;
 const METRIC_PAGES: usize = METRICS.len().div_ceil(METRICS_PER_PAGE);
@@ -406,6 +408,7 @@ const SYSTEM_ITEMS: &[Item] = &[
     Item::action(GPU_MENU, "GPU · automática", ACTION_LEFT, 120),
     Item::action(CPU_HELP, "Ajuda com a CPU", ACTION_RIGHT, 120),
     Item::action(COOLER_MENU, "Cooler · automático", ACTION_LEFT, 161),
+    Item::action(THERMAL_LIMITS, "Limites térmicos", ACTION_RIGHT, 161),
     Item::new(0, "APLICATIVO", (ACTION_LEFT, 237, 430, 20), 3),
     Item::action(STARTUP, "", ACTION_LEFT, 269),
     Item::action(UPDATE, "Buscar atualizações", ACTION_RIGHT, 269),
@@ -434,11 +437,12 @@ const SECTIONS: &[(Option<Page>, &[Item])] = &[
     (
         Some(Page::Metrics),
         &[
-            Item::new(0, "Métricas", (174, 18, 248, 42), 0),
+            Item::new(0, "Métricas", (174, 18, 156, 42), 0),
+            Item::new(GRAPH_METRICS, "", (338, 21, 125, BUTTON_HEIGHT), 4),
             Item::new(
                 GROUP_METRICS,
                 "Agrupar CPU e GPU",
-                (432, 21, 208, BUTTON_HEIGHT),
+                (471, 21, 169, BUTTON_HEIGHT),
                 4,
             ),
             Item::new(
@@ -590,6 +594,18 @@ mod layout_tests {
                 dc,
                 "Cores CPU/GPU",
                 scale(208 - BUTTON_PADDING - 52, dpi),
+                dpi,
+            );
+            assert_width(
+                dc,
+                "Gráficos · não",
+                scale(125 - 2 * BUTTON_PADDING, dpi),
+                dpi,
+            );
+            assert_width(
+                dc,
+                "Agrupar CPU e GPU",
+                scale(169 - 2 * BUTTON_PADDING, dpi),
                 dpi,
             );
             unsafe {
@@ -1701,6 +1717,14 @@ impl Panel {
 
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.appearance.set(appearance);
+        self.update_text_if_changed(
+            GRAPH_METRICS,
+            if appearance.show_graphs {
+                "Gráficos · sim"
+            } else {
+                "Gráficos · não"
+            },
+        );
         self.update_text_if_changed(PICK_LAYOUT, LAYOUTS[appearance.layout]);
         for (id, field, value) in [
             (PICK_THEME, "Tema", THEMES[appearance.theme].name),
@@ -1935,6 +1959,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                             | METRIC_PREVIOUS
                             | METRIC_NEXT
                             | GROUP_METRICS
+                            | GRAPH_METRICS
+                            | THERMAL_LIMITS
                     )
                 {
                     PostMessageW(window, ACTION, id, 0);
@@ -2434,6 +2460,10 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
 }
 
 pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
+    if id == GRAPH_METRICS {
+        appearance.show_graphs = !appearance.show_graphs;
+        return true;
+    }
     if id == GROUP_METRICS {
         let changed = appearance.layout != HARDWARE_LAYOUT;
         appearance.layout = HARDWARE_LAYOUT;

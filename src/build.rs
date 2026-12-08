@@ -12,6 +12,34 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>
 "#;
 
+const THERMAL_DIALOG: &str = r#"
+#include <windows.h>
+#pragma code_page(65001)
+2 DIALOGEX 0, 0, 295, 158
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Limites térmicos"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Informe o limite em °C da ficha técnica. Deixe em branco para usar o sensor.", -1, 11, 8, 272, 22
+    LTEXT "", 220, 11, 32, 272, 10
+    LTEXT "CPU", -1, 11, 48, 94, 11
+    EDITTEXT 200, 110, 46, 46, 13, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT "", 210, 166, 48, 117, 11
+    LTEXT "", 221, 11, 68, 272, 10
+    LTEXT "Núcleo da GPU", -1, 11, 84, 94, 11
+    EDITTEXT 201, 110, 82, 46, 13, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT "", 211, 166, 84, 117, 11
+    LTEXT "Hotspot da GPU", -1, 11, 100, 94, 11
+    EDITTEXT 202, 110, 98, 46, 13, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT "", 212, 166, 100, 117, 11
+    LTEXT "VRAM", -1, 11, 116, 94, 11
+    EDITTEXT 203, 110, 114, 46, 13, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT "", 213, 166, 116, 117, 11
+    DEFPUSHBUTTON "Salvar", IDOK, 162, 136, 58, 14
+    PUSHBUTTON "Cancelar", IDCANCEL, 225, 136, 58, 14
+END
+"#;
+
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -26,7 +54,7 @@ fn main() {
     let manifest_path = manifest.to_string_lossy().replace('\\', "/");
     fs::write(
         &resource,
-        format!("1 ICON \"{icon_path}\"\n1 24 \"{manifest_path}\"\n"),
+        format!("1 ICON \"{icon_path}\"\n1 24 \"{manifest_path}\"\n{THERMAL_DIALOG}"),
     )
     .expect("write Pulso resources");
     embed_resource::compile_for(&resource, ["pulso"], embed_resource::NONE)

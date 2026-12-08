@@ -7,6 +7,8 @@ use crate::league::{LeagueFollow, LeagueProcess};
 use crate::metrics::Metric;
 use crate::panel::{self, Panel};
 use crate::sensors::{self, CpuPowerState, HardwareFeed, HardwareSensors, SystemSensors};
+use crate::telemetry::{FpsLevel, Level, Peaks, heat_level};
+use crate::thermal::ThermalPreferences;
 use crate::updater::{Update, UpdateEvent};
 use crate::window_picker;
 use crate::worker_job::WorkerJob;
@@ -220,10 +222,74 @@ struct View {
     ram_total_gib: Option<f64>,
     hardware: HardwareSensors,
     cooler_id: String,
+    thermal_limits: [Option<f64>; 4],
+    peaks: Peaks,
+    fps_level: FpsLevel,
+    fan_phase: [f64; 2],
     status: String,
     game_name: String,
     recording: bool,
     demo: bool,
+}
+
+impl View {
+    fn radiator(&self) -> Option<&sensors::FanSensor> {
+        self.hardware
+            .cooler_fan(if self.demo { "" } else { &self.cooler_id })
+    }
+
+    fn sample(&self, field: Metric) -> Option<f64> {
+        let h = &self.hardware;
+        match field {
+            Metric::Fps => self.frames.as_ref()?.fps,
+            Metric::Frame => self.frames.as_ref()?.frame_ms,
+            Metric::Cpu => self.cpu_percent,
+            Metric::Gpu => h.gpu_percent,
+            Metric::Ram => self.ram_gib,
+            Metric::Vram => h.vram_gib,
+            Metric::CpuTemperature => h.cpu_temperature,
+            Metric::GpuTemperature => h.gpu_temperature,
+            Metric::GpuHotspot => h.gpu_hotspot,
+            Metric::VramTemperature => h.vram_temperature,
+            Metric::CpuClock => h.cpu_clock_mhz.map(|mhz| mhz / 1000.0),
+            Metric::GpuClock => h.gpu_clock_mhz,
+            Metric::VramClock => h.vram_clock_mhz,
+            Metric::GpuFan => h.gpu_fan_rpm,
+            Metric::RadiatorFan => self.radiator()?.rpm,
+        }
+    }
+
+    fn update_indicators(&mut self, now: Instant, elapsed: f64) {
+        let values = crate::metrics::METRICS.map(|metric| self.sample(metric));
+        let radiator = self
+            .radiator()
+            .map_or_else(String::new, |fan| fan.id.clone());
+        let hardware = &self.hardware;
+        let gpu = if hardware.gpu_id.is_empty() {
+            &hardware.gpu_name
+        } else {
+            &hardware.gpu_id
+        };
+        self.peaks.update(
+            values,
+            [hardware.cpu_watts, hardware.gpu_watts],
+            gpu,
+            &radiator,
+        );
+        self.fps_level.update(values[Metric::Fps as usize], now);
+        for (phase, rpm) in self
+            .fan_phase
+            .iter_mut()
+            .zip([values[Metric::RadiatorFan as usize], hardware.gpu_fan_rpm])
+        {
+            if let Some(rpm) = rpm.filter(|rpm| *rpm > 0.0) {
+                // Show relative speed without aliasing at the actual RPM on the 10 Hz overlay.
+                *phase = (*phase
+                    + (rpm / 2500.0).clamp(0.22, 0.95) * elapsed * std::f64::consts::TAU)
+                    .rem_euclid(std::f64::consts::TAU);
+            }
+        }
+    }
 }
 
 fn foreground() -> Option<(HWND, u32)> {
@@ -332,6 +398,7 @@ pub fn run() -> Result<(), String> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut defaults = OverlaySettings::load();
     let mut profiles = Profiles::load();
+    let mut thermal_preferences = ThermalPreferences::load();
     let displays = displays::active();
     let upgrade = |id: &str| displays::upgrade_legacy_id(&displays, id);
     if let Some(id) = upgrade(&defaults.monitor) {
@@ -380,6 +447,7 @@ pub fn run() -> Result<(), String> {
     let mut location = None;
     let mut last_target_window = null_mut();
     let start = Instant::now();
+    let mut last_animation = start;
 
     let hardware_library =
         root.join("dependencias/LibreHardwareMonitor/LibreHardwareMonitorLib.dll");
@@ -475,6 +543,18 @@ pub fn run() -> Result<(), String> {
                     }
                 }
                 panel::ACTION if event.wParam == panel::CPU_HELP => show_cpu_help(panel.window),
+                panel::ACTION if event.wParam == panel::THERMAL_LIMITS => {
+                    let readings = view.borrow();
+                    if let Err(error) = thermal_preferences.edit(
+                        panel.window,
+                        readings.cpu_name.as_deref(),
+                        &readings.hardware,
+                    ) {
+                        message(&format!(
+                            "Não foi possível salvar os limites térmicos. {error}"
+                        ));
+                    }
+                }
                 panel::ACTION if event.wParam == panel::UPDATE => {
                     if updater.is_none() {
                         match Update::start(&root, demo) {
@@ -794,6 +874,15 @@ pub fn run() -> Result<(), String> {
                 benchmarks.stop(capture.as_ref());
                 drop(capture.take());
                 drop(hardware.take());
+                {
+                    let mut view = view.borrow_mut();
+                    view.peaks = Peaks::default();
+                    view.fps_level = FpsLevel::default();
+                    view.frames = None;
+                    view.hardware = HardwareSensors::default();
+                    view.cpu_percent = None;
+                    view.ram_gib = None;
+                }
                 if game_type != LeagueProcess::Client {
                     match Capture::start(&presentmon, target) {
                         Ok(new_capture) => {
@@ -889,6 +978,16 @@ pub fn run() -> Result<(), String> {
                         "Captura ativa".into()
                     };
                 }
+                if !demo {
+                    view.thermal_limits =
+                        thermal_preferences.effective(view.cpu_name.as_deref(), &view.hardware);
+                }
+                let now = Instant::now();
+                view.update_indicators(
+                    now,
+                    now.duration_since(last_animation).as_secs_f64().min(0.25),
+                );
+                last_animation = now;
                 panel.set_gpus(
                     &view.hardware.gpu_choices,
                     &gpu_id,
@@ -1608,6 +1707,63 @@ pub(crate) struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    fn fan(&self, x: i32, y: i32, size: i32, phase: f64, color: COLORREF) {
+        let paint = |value: f64| (value * self.dpi as f64 / 96.0).round() as i32;
+        let radius = f64::from(size) / 2.0;
+        unsafe {
+            let previous_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
+            let previous_brush = SelectObject(self.dc, GetStockObject(DC_BRUSH));
+            SetDCBrushColor(self.dc, color);
+            for blade in 0..3 {
+                let angle = phase + f64::from(blade) * std::f64::consts::TAU / 3.0;
+                let (sin, cos) = angle.sin_cos();
+                let points = [
+                    (0.16, -0.09),
+                    (0.63, -0.54),
+                    (0.94, -0.27),
+                    (0.81, 0.28),
+                    (0.30, 0.30),
+                ]
+                .map(|(dx, dy)| POINT {
+                    x: paint(f64::from(x) + radius + radius * (dx * cos - dy * sin)),
+                    y: paint(f64::from(y) + radius + radius * (dx * sin + dy * cos)),
+                });
+                Polygon(self.dc, points.as_ptr(), points.len() as i32);
+            }
+            SelectObject(self.dc, previous_brush);
+            SelectObject(self.dc, previous_pen);
+        }
+        self.round((x + size / 2 - 2, y + size / 2 - 2, 4, 4), 4, color);
+    }
+
+    fn peak_bar(
+        &self,
+        (x, y, width): (i32, i32, i32),
+        sample: (Option<f64>, Option<f64>, Option<f64>),
+        label: &str,
+        ink: COLORREF,
+        theme: &crate::appearance::Theme,
+    ) {
+        let (value, peak, ceiling) = sample;
+        self.text((x, y, width), 10, 600, theme.muted, label);
+        self.round((x, y + 14, width, 4), 4, theme.line);
+        let Some(maximum) = ceiling.or(peak).filter(|max| *max > 0.0) else {
+            return;
+        };
+        let pixels =
+            |value: f64| (f64::from(width) * (value / maximum).clamp(0.0, 1.0)).round() as i32;
+        if let Some(value) = value {
+            let fill = pixels(value);
+            if fill > 0 {
+                self.round((x, y + 14, fill, 4), 4, ink);
+            }
+        }
+        if let Some(peak) = peak {
+            let marker = pixels(peak).clamp(0, width - 1);
+            self.fill(x + marker, y + 12, 1, 8, theme.text);
+        }
+    }
+
     pub(crate) fn fill(&self, x: i32, y: i32, width: i32, height: i32, color: COLORREF) {
         let s = |v| scale(v, self.dpi);
         let rect = RECT {
@@ -1723,6 +1879,29 @@ fn metric(value: Option<f64>, precision: usize, unit: &str) -> String {
         || "—".to_owned(),
         |value| format!("{value:.precision$}").replace('.', ",") + unit,
     )
+}
+
+fn formatted_sample(field: Metric, value: Option<f64>) -> String {
+    let (precision, unit) = match field {
+        Metric::Fps => (0, ""),
+        Metric::Frame => (2, " ms"),
+        Metric::Cpu | Metric::Gpu => (0, "%"),
+        Metric::Ram | Metric::Vram => (1, " GiB"),
+        Metric::CpuClock => (2, " GHz"),
+        Metric::GpuClock | Metric::VramClock => (0, " MHz"),
+        Metric::RadiatorFan | Metric::GpuFan => (0, " RPM"),
+        _ => (0, " °C"),
+    };
+    metric(value, precision, unit)
+}
+
+fn indicator_color(level: Level) -> COLORREF {
+    match level {
+        Level::Green => rgb(125, 231, 154),
+        Level::Yellow => rgb(255, 222, 121),
+        Level::Orange => rgb(255, 169, 101),
+        Level::Red => rgb(255, 121, 140),
+    }
 }
 
 fn draw(dc: HDC, view: &View, fonts: &FontCache) {
@@ -1926,10 +2105,20 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             (x, y, grid.card_width)
         };
         let label_color = group.map_or(theme.muted, |group| appearance.group_color(group));
-        let (label, value, detail) = match field {
+        let current = view.sample(field);
+        let value = formatted_sample(field, current);
+        let thermal_limit = field
+            .thermal_slot()
+            .and_then(|slot| view.thermal_limits[slot]);
+        let level = if field == Metric::Fps {
+            view.fps_level.level
+        } else {
+            heat_level(current, thermal_limit)
+        };
+        let value_color = level.map_or(theme.text, indicator_color);
+        let (label, detail) = match field {
             Metric::Fps => (
                 "FPS",
-                metric(frames.and_then(|frame| frame.fps), 0, ""),
                 frames
                     .and_then(|frame| frame.api)
                     .map_or("API —", GraphicsApi::label)
@@ -1937,81 +2126,110 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             ),
             Metric::Frame => (
                 "Tempo do frame",
-                metric(frames.and_then(|frame| frame.frame_ms), 2, " ms"),
                 format!("Pico recente  {}", metric(peak, 2, " ms")),
             ),
-            Metric::Cpu => (
-                cpu,
-                metric(view.cpu_percent, 0, "%"),
-                metric(h.cpu_watts, 1, " W"),
-            ),
-            Metric::Gpu => (
-                gpu,
-                metric(h.gpu_percent, 0, "%"),
-                metric(h.gpu_watts, 1, " W"),
-            ),
+            Metric::Cpu => (cpu, metric(h.cpu_watts, 1, " W")),
+            Metric::Gpu => (gpu, metric(h.gpu_watts, 1, " W")),
             Metric::Ram => (
                 "RAM",
-                metric(view.ram_gib, 1, " GiB"),
                 format!("Total  {}", metric(view.ram_total_gib, 1, " GiB")),
             ),
             Metric::Vram => (
                 "VRAM",
-                metric(h.vram_gib, 1, " GiB"),
                 format!("Total  {}", metric(h.vram_total_gib, 1, " GiB")),
             ),
-            Metric::CpuTemperature => (
-                "Temperatura da CPU",
-                metric(h.cpu_temperature, 0, " °C"),
-                cpu.to_owned(),
+            Metric::CpuTemperature => ("Temperatura da CPU", cpu.to_owned()),
+            Metric::GpuTemperature => ("Temperatura da GPU", gpu.to_owned()),
+            Metric::GpuHotspot => ("Hotspot da GPU", gpu.to_owned()),
+            Metric::VramTemperature => ("Temperatura da VRAM", gpu.to_owned()),
+            Metric::CpuClock => ("Frequência da CPU", "Núcleo mais rápido".to_owned()),
+            Metric::GpuClock => ("Clock da GPU", gpu.to_owned()),
+            Metric::VramClock => ("Clock da VRAM", gpu.to_owned()),
+            Metric::RadiatorFan => (
+                "Ventoinha do radiador",
+                view.radiator()
+                    .map_or_else(|| "Sensor indisponível".to_owned(), |fan| fan.label.clone()),
             ),
-            Metric::CpuClock => (
-                "Frequência da CPU",
-                metric(h.cpu_clock_mhz.map(|mhz| mhz / 1000.0), 2, " GHz"),
-                "Núcleo mais rápido".to_owned(),
-            ),
-            Metric::RadiatorFan => {
-                let fan = h.cooler_fan(if view.demo { "" } else { &view.cooler_id });
-                (
-                    "Ventoinha do radiador",
-                    metric(fan.and_then(|sensor| sensor.rpm), 0, " RPM"),
-                    fan.map_or_else(
-                        || "Sensor indisponível".to_owned(),
-                        |sensor| sensor.label.clone(),
-                    ),
-                )
-            }
-            Metric::GpuTemperature => (
-                "Temperatura da GPU",
-                metric(h.gpu_temperature, 0, " °C"),
-                gpu.to_owned(),
-            ),
-            Metric::GpuHotspot => (
-                "Hotspot da GPU",
-                metric(h.gpu_hotspot, 0, " °C"),
-                gpu.to_owned(),
-            ),
-            Metric::VramTemperature => (
-                "Temperatura da VRAM",
-                metric(h.vram_temperature, 0, " °C"),
-                gpu.to_owned(),
-            ),
-            Metric::GpuClock => (
-                "Clock da GPU",
-                metric(h.gpu_clock_mhz, 0, " MHz"),
-                gpu.to_owned(),
-            ),
-            Metric::VramClock => (
-                "Clock da VRAM",
-                metric(h.vram_clock_mhz, 0, " MHz"),
-                gpu.to_owned(),
-            ),
-            Metric::GpuFan => (
-                "Ventoinhas da GPU",
-                metric(h.gpu_fan_rpm, 0, " RPM"),
-                "Maior rotação".to_owned(),
-            ),
+            Metric::GpuFan => ("Ventoinhas da GPU", "Maior rotação".to_owned()),
         };
+        let detail = thermal_limit.map_or(detail, |limit| {
+            format!("Limite  {}", metric(Some(limit), 0, " °C"))
+        });
+        let inset = if dashboard {
+            17
+        } else if compact {
+            7
+        } else {
+            10
+        };
+        let left = x + inset;
+        let text_width = card_width - 2 * inset;
+        let fan = match field {
+            Metric::RadiatorFan => Some(view.fan_phase[0]),
+            Metric::GpuFan => Some(view.fan_phase[1]),
+            _ => None,
+        };
+        let fan_size = if dashboard { 27 } else { 18 };
+        let value_width = text_width - if fan.is_some() { fan_size + 4 } else { 0 };
+        if let Some(phase) = fan {
+            let top = if dashboard {
+                38
+            } else if compact {
+                17
+            } else {
+                28
+            };
+            canvas.fan(
+                left + text_width - fan_size,
+                y + top,
+                fan_size,
+                phase,
+                label_color,
+            );
+        }
+        if appearance.show_graphs {
+            let top = y + grid.card_height - crate::appearance::GRAPH_HEIGHT - 2;
+            let observed = view.peaks.values[field as usize];
+            let ceiling = match field {
+                Metric::Cpu | Metric::Gpu => Some(100.0),
+                Metric::Ram => view.ram_total_gib,
+                Metric::Vram => h.vram_total_gib,
+                _ => thermal_limit,
+            };
+            let power = match field {
+                Metric::Cpu => Some((h.cpu_watts, view.peaks.watts[HardwareGroup::Cpu as usize])),
+                Metric::Gpu => Some((h.gpu_watts, view.peaks.watts[HardwareGroup::Gpu as usize])),
+                _ => None,
+            };
+            let primary_width = if power.is_some() {
+                (text_width - 8) / 2
+            } else {
+                text_width
+            };
+            canvas.peak_bar(
+                (left, top, primary_width),
+                (current, observed, ceiling),
+                &format!("Máx. {}", formatted_sample(field, observed)),
+                level.map_or(
+                    group.map_or(accent, |group| appearance.group_color(group)),
+                    indicator_color,
+                ),
+                theme,
+            );
+            if let Some((current, peak)) = power {
+                canvas.peak_bar(
+                    (
+                        left + primary_width + 8,
+                        top,
+                        text_width - primary_width - 8,
+                    ),
+                    (current, peak, None),
+                    &format!("Máx. {}", metric(peak, 0, " W")),
+                    label_color,
+                    theme,
+                );
+            }
+        }
         if compact {
             let label = match field {
                 Metric::Cpu | Metric::Gpu if group_bounds.is_some() => "Uso",
@@ -2028,24 +2246,12 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
                 }
                 _ => "",
             };
-            let left = x + 7;
-            let width = card_width - 14;
-            let label_width = if detail.is_empty() { width } else { 48 };
+            let label_width = if detail.is_empty() { text_width } else { 48 };
             canvas.text((left, y + 4, label_width), 11, 600, label_color, label);
-            canvas.text(
-                (left, y + 17, width),
-                16,
-                700,
-                if field == Metric::Fps {
-                    accent
-                } else {
-                    theme.text
-                },
-                &value,
-            );
+            canvas.text((left, y + 17, value_width), 16, 700, value_color, &value);
             if !detail.is_empty() {
                 canvas.text(
-                    (left + label_width, y + 4, width - label_width),
+                    (left + label_width, y + 4, text_width - label_width),
                     11,
                     600,
                     theme.muted,
@@ -2054,11 +2260,8 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             }
             continue;
         }
-        let inner = if dashboard { 17 } else { 10 };
-        let left = x + inner;
-        let text_width = card_width - 2 * inner;
         if field == Metric::Fps {
-            let badge = x + card_width - inner - 56;
+            let badge = x + card_width - inset - 56;
             canvas.round((badge, y + 9, 56, 21), 9, theme.line);
             canvas.text((badge + 7, y + 11, 45), 11, 600, theme.text, &detail);
         }
@@ -2070,14 +2273,10 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             label,
         );
         canvas.text(
-            (left, y + if dashboard { 32 } else { 23 }, text_width),
+            (left, y + if dashboard { 32 } else { 23 }, value_width),
             if dashboard { 34 } else { 22 },
             700,
-            if field == Metric::Fps {
-                accent
-            } else {
-                theme.text
-            },
+            value_color,
             &value,
         );
         if field == Metric::Frame && !dashboard {
@@ -2115,6 +2314,9 @@ pub(crate) fn draw_preview(dc: HDC, bounds: RECT, appearance: Appearance) {
         ..View::default()
     };
     update_demo(&mut view, 1.0);
+    let now = Instant::now();
+    view.update_indicators(now - Duration::from_secs(1), 0.0);
+    view.update_indicators(now, 0.3);
     let fonts = FontCache {
         family: appearance.family(),
         dpi,
@@ -2186,6 +2388,7 @@ fn update_demo(view: &mut View, seconds: f64) {
     view.ram_total_gib = Some(32.0);
     view.hardware.cpu_watts = Some(46.2);
     view.hardware.cpu_temperature = Some(62.0);
+    view.thermal_limits = [Some(89.0), Some(90.0), Some(105.0), Some(105.0)];
     view.hardware.cpu_clock_mhz = Some(4850.0);
     if view.hardware.cooler_fans.is_empty() {
         view.hardware.radiator_id = "/demo/radiator".to_owned();

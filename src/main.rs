@@ -26,6 +26,10 @@ mod preferences;
 mod sensors;
 #[cfg(windows)]
 mod startup;
+#[cfg(any(windows, test))]
+mod telemetry;
+#[cfg(windows)]
+mod thermal;
 #[cfg(windows)]
 mod ui_paint;
 #[cfg(windows)]
