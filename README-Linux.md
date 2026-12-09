@@ -24,16 +24,17 @@ Para usar a edição portátil, execute `./pulso` diretamente na pasta extraída
 
 ## Ativar o overlay
 
-Na **Steam nativa**, abra as **Propriedades → Geral** do jogo e preencha **Opções de inicialização**. Em **Overlay do jogo**, o Pulso oferece o botão **Copiar comando** com o caminho correto até a edição instalada ou portátil. O comando terá esta forma:
+Na **Steam nativa**, abra as **Propriedades → Geral** do jogo e preencha **Opções de inicialização**. Em **Overlay do jogo**, use **Copiar Vulkan / Proton** para Vulkan e para o Proton padrão, ou **Jogos OpenGL → Copiar OpenGL** para um jogo OpenGL. O botão fornece o caminho correto da edição instalada ou portátil. Por exemplo:
 
 ```text
-'/home/usuario/.local/bin/pulso' run -- %command%
+'/home/usuario/.local/bin/pulso' run --vulkan -- %command%
 ```
 
-Para iniciar um jogo nativo fora da Steam, passe o executável diretamente.
+Para iniciar um jogo nativo fora da Steam, passe o executável diretamente. O modo Vulkan ativa a camada implícita do MangoHud. O modo OpenGL usa seu lançador.
 
 ```bash
-~/.local/bin/pulso run -- /caminho/do/jogo
+~/.local/bin/pulso run --vulkan -- /caminho/do/jogo-vulkan
+~/.local/bin/pulso run -- /caminho/do/jogo-opengl
 ```
 
 **Shift direito + F12** mostra ou oculta o overlay. **Shift esquerdo + F2** inicia ou encerra a gravação do MangoHud. Os CSVs são gravados na pasta `pulso/benchmarks` sob `${XDG_DATA_HOME:-~/.local/share}`. O Pulso gera um perfil próprio para o MangoHud, preservando o arquivo global do usuário.

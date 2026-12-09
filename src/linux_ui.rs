@@ -63,7 +63,7 @@ pub fn run(settings: Settings, paths: Paths, demo: bool) -> Result<(), Box<dyn s
                 alive_since: Instant::now(),
                 notice: String::new(),
                 mangohud_ready: find_executable("mangohud").is_some(),
-                command: launch_option(),
+                command: launch_option(true),
             }))
         }),
     )?;
@@ -371,9 +371,18 @@ impl App {
         );
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&self.command).monospace());
-            if ui.button("Copiar comando").clicked() {
+            if ui.button("Copiar Vulkan / Proton").clicked() {
                 ui.ctx().copy_text(self.command.clone());
             }
+        });
+        ui.collapsing("Jogos OpenGL", |ui| {
+            let command = launch_option(false);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&command).monospace());
+                if ui.button("Copiar OpenGL").clicked() {
+                    ui.ctx().copy_text(command);
+                }
+            });
         });
         ui.label(RichText::new("Shift direito + F12 mostra ou oculta o overlay. Shift esquerdo + F2 inicia ou para a gravação.").color(MUTED));
         ui.add_space(5.0);

@@ -220,15 +220,16 @@ pub fn find_executable(name: &str) -> Option<PathBuf> {
         })
 }
 
-pub fn launch_option() -> String {
+pub fn launch_option(vulkan: bool) -> String {
+    let api = if vulkan { " --vulkan" } else { "" };
     env::current_exe()
         .ok()
         .filter(|path| path.to_str().is_some())
         .map_or_else(
-            || "pulso run -- %command%".to_owned(),
+            || format!("pulso run{api} -- %command%"),
             |path| {
                 format!(
-                    "'{}' run -- %command%",
+                    "'{}' run{api} -- %command%",
                     path.to_string_lossy().replace('\'', "'\\''")
                 )
             },
@@ -240,10 +241,17 @@ fn launch_game(
     paths: &Paths,
     settings: &Settings,
 ) -> io::Error {
-    let Some(program) = args.next() else {
+    let mut first = args.next();
+    let vulkan = first
+        .as_deref()
+        .is_some_and(|argument| argument == "--vulkan");
+    if vulkan {
+        first = args.next();
+    }
+    let Some(program) = first else {
         return io::Error::new(
             io::ErrorKind::InvalidInput,
-            "use pulso run -- JOGO [ARGUMENTOS]",
+            "use pulso run [--vulkan] -- JOGO [ARGUMENTOS]",
         );
     };
     let program = if program == "--" {
@@ -273,8 +281,17 @@ fn launch_game(
     if let Err(error) = settings.write_hud(paths) {
         return error;
     }
-    Command::new(mangohud)
-        .arg(program)
+    let mut command = if vulkan {
+        // Vulkan uses MangoHud's implicit layer. Loading its OpenGL hook can interfere with Wayland clients.
+        let mut command = Command::new(program);
+        command.env("MANGOHUD", "1");
+        command
+    } else {
+        let mut command = Command::new(mangohud);
+        command.arg(program);
+        command
+    };
+    command
         .args(args)
         .env("MANGOHUD_CONFIGFILE", &paths.hud)
         .env_remove("MANGOHUD_CONFIG")
@@ -289,7 +306,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("--help" | "-h")
     ) {
         println!(
-            "Pulso {}\n\n  pulso                   painel de sensores\n  pulso --demo            painel com dados simulados\n  pulso run -- JOGO       iniciar um jogo com o overlay\n  pulso status            ler sensores no terminal\n  pulso --version         versão instalada",
+            "Pulso {}\n\n  pulso                        painel de sensores\n  pulso --demo                 painel com dados simulados\n  pulso run --vulkan -- JOGO   overlay para Vulkan e Proton\n  pulso run -- JOGO            overlay para OpenGL\n  pulso status                 ler sensores no terminal\n  pulso --version              versão instalada",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());

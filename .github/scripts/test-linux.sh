@@ -23,6 +23,12 @@ exec "$@"
 MOCK
 chmod +x "$scratch/bin/mangohud"
 PATH="$scratch/bin:$PATH" MANGOHUD_CONFIG="fps=0" "$installed" run -- bash -c 'test "$1" = "argumento com espaços"' bash 'argumento com espaços'
+PATH="$scratch/bin:$PATH" MANGOHUD_CONFIG="fps=0" "$installed" run --vulkan -- bash -ec '
+    test "$MANGOHUD" = 1
+    test "${MANGOHUD_CONFIG+x}" = ""
+    test "$MANGOHUD_CONFIGFILE" = "$XDG_CONFIG_HOME/pulso/MangoHud.conf"
+    test "$1" = "argumento Vulkan com espaços"
+' bash 'argumento Vulkan com espaços'
 
 if command -v xvfb-run >/dev/null; then
     status=0
