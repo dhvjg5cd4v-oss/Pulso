@@ -1,13 +1,16 @@
 [package]
 name = "pulso"
-version = "0.18.0"
+version = "0.19.0"
 build = "src/build.rs"
 edition = "2024"
 rust-version = "1.88"
-description = "Overlay de desempenho para jogos no Windows"
+description = "Monitor de desempenho para jogos"
 
 [dependencies]
 csv = "1.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

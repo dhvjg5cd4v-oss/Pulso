@@ -1,6 +1,10 @@
-# Pulso 0.18
+# Pulso 0.19
 
-Overlay de desempenho para jogos no Windows 10 e 11 x64. O painel fica no canto superior direito da área do jogo e deixa os cliques passarem. O código do overlay e a coleta de CPU e RAM são em Rust.
+Monitor de desempenho para jogos no Windows 10 e 11 e no Linux x86_64. O painel e a coleta de CPU e RAM são em Rust.
+
+No **CachyOS ou em outra distribuição Linux**, use o pacote Linux da release. Consulte a instalação e a configuração do MangoHud. [Guia do Pulso no Linux](README-Linux.md)
+
+As instruções abaixo são da edição Windows.
 
 ## Instalar
 

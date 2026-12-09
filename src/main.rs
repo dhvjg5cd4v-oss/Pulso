@@ -12,6 +12,12 @@ mod frames;
 mod hotkeys;
 #[cfg(any(windows, test))]
 mod league;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod linux_sensors;
+#[cfg(target_os = "linux")]
+mod linux_ui;
 #[cfg(windows)]
 mod menu;
 #[cfg(any(windows, test))]
@@ -26,7 +32,7 @@ mod preferences;
 mod sensors;
 #[cfg(windows)]
 mod startup;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 mod telemetry;
 #[cfg(windows)]
 mod thermal;
@@ -46,7 +52,18 @@ fn main() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    match linux::run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Pulso: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
-    eprintln!("O Pulso precisa do Windows 10 ou 11.");
+    eprintln!("O Pulso está disponível para Windows e Linux.");
 }

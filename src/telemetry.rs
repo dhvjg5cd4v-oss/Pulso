@@ -1,4 +1,6 @@
+#[cfg(any(windows, test))]
 use crate::metrics::{HardwareGroup, METRICS, Metric};
+#[cfg(any(windows, test))]
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,11 +25,13 @@ pub fn heat_level(temperature: Option<f64>, limit: Option<f64>) -> Option<Level>
 }
 
 #[derive(Default)]
+#[cfg(any(windows, test))]
 pub struct FpsLevel {
     above_sixty: Option<Instant>,
     pub level: Option<Level>,
 }
 
+#[cfg(any(windows, test))]
 impl FpsLevel {
     pub fn update(&mut self, fps: Option<f64>, now: Instant) {
         self.level = match fps {
@@ -52,6 +56,7 @@ impl FpsLevel {
 }
 
 #[derive(Default)]
+#[cfg(any(windows, test))]
 pub struct Peaks {
     pub values: [Option<f64>; METRICS.len()],
     pub watts: [Option<f64>; 2],
@@ -59,6 +64,7 @@ pub struct Peaks {
     radiator: String,
 }
 
+#[cfg(any(windows, test))]
 impl Peaks {
     pub fn update(
         &mut self,
