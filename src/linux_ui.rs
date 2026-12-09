@@ -361,7 +361,9 @@ impl App {
         };
         ui.label(RichText::new(status).color(color).strong());
         if !self.mangohud_ready {
-            ui.label(RichText::new("sudo pacman -S mangohud").monospace());
+            ui.label(
+                RichText::new("sudo pacman -S --needed mangohud libxkbcommon-x11").monospace(),
+            );
         }
         ui.label(
             RichText::new("Steam nativa · Propriedades → Geral → Opções de inicialização")

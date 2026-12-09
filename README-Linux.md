@@ -4,10 +4,10 @@ O painel do Pulso funciona no Linux x86_64 em Wayland ou X11. O MangoHud fornece
 
 ## Instalar
 
-Instale o MangoHud pelos repositórios do CachyOS.
+Instale o MangoHud e a biblioteca de teclado usada pelo painel em X11 pelos repositórios do CachyOS.
 
 ```bash
-sudo pacman -S --needed mangohud
+sudo pacman -S --needed mangohud libxkbcommon-x11
 ```
 
 Para jogos de 32 bits, instale também `lib32-mangohud` se estiver disponível no repositório `multilib`.
