@@ -110,12 +110,14 @@ struct Chain {
     intervals: VecDeque<(f64, f64)>,
     api: Option<GraphicsApi>,
     low_samples: VecDeque<(f64, f64)>,
+    window_total_ms: f64,
     low_cache: Option<(Instant, Option<f64>)>,
     low_scratch: Vec<f64>,
 }
 
 pub struct FrameStats {
     pub fps: Option<f64>,
+    pub average_fps: Option<f64>,
     pub frame_ms: Option<f64>,
     pub history: Vec<f64>,
     pub api: Option<GraphicsApi>,
@@ -147,6 +149,7 @@ impl Frames {
             intervals: VecDeque::with_capacity(HISTORY),
             api,
             low_samples: VecDeque::new(),
+            window_total_ms: 0.0,
             low_cache: None,
             low_scratch: Vec::new(),
         };
@@ -180,6 +183,8 @@ impl Frames {
             .sum();
         Some(FrameStats {
             fps: (total > 0.0).then(|| 1000.0 * count as f64 / total),
+            average_fps: (chain.window_total_ms > 0.0)
+                .then(|| 1000.0 * chain.low_samples.len() as f64 / chain.window_total_ms),
             frame_ms: chain.intervals.back().map(|&(_, ms)| ms),
             history: chain.intervals.iter().map(|&(_, ms)| ms).collect(),
             api: chain.api,
@@ -199,6 +204,7 @@ impl Chain {
             if interval >= FRESHNESS.as_secs_f64() * 1000.0 {
                 self.intervals.clear();
                 self.low_samples.clear();
+                self.window_total_ms = 0.0;
                 self.low_cache = None;
                 return;
             }
@@ -212,9 +218,14 @@ impl Chain {
                 .is_some_and(|(first, _)| time - first > LOW_WINDOW_SECONDS)
                 || self.low_samples.len() >= LOW_SAMPLE_LIMIT
             {
-                self.low_samples.pop_front();
+                let (_, expired) = self.low_samples.pop_front().expect("expired frame");
+                self.window_total_ms -= expired;
+            }
+            if self.low_samples.is_empty() {
+                self.window_total_ms = 0.0;
             }
             self.low_samples.push_back((time, interval));
+            self.window_total_ms += interval;
         }
     }
 
@@ -244,6 +255,23 @@ impl Chain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn average_uses_frame_intervals_across_the_rolling_window() {
+        let now = Instant::now();
+        let mut frames = Frames::default();
+        for (time, interval) in [(1.0, 20.0), (1.02, 20.0), (1.3, 10.0), (1.31, 10.0)] {
+            frames.push(b"main", time, interval, None, now);
+        }
+        let stats = frames.snapshot(now, false).unwrap();
+        assert_eq!(stats.fps, Some(100.0));
+        assert_eq!(stats.average_fps, Some(4000.0 / 60.0));
+        frames.push(b"main", 31.25, 10.0, None, now);
+        assert_eq!(
+            frames.snapshot(now, false).unwrap().average_fps,
+            Some(100.0)
+        );
+    }
 
     #[test]
     fn reads_presentmon_csv_and_selects_active_main_chain() {
@@ -365,6 +393,7 @@ mod tests {
         let stats = frames.snapshot(now + Duration::from_secs(3), true).unwrap();
         assert_eq!(frames.chains[b"primary".as_slice()].count, 2);
         assert_eq!(stats.fps, None);
+        assert_eq!(stats.average_fps, None);
         assert!(stats.history.is_empty());
     }
 }

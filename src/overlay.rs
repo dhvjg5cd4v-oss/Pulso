@@ -50,6 +50,7 @@ const OVERLAY_TIMER: usize = 1;
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const UPDATE_CHECK_RETRY: Duration = Duration::from_secs(30 * 60);
 const TRACE_SESSION: &str = "Pulso";
+const START_MINIMIZED_FILE: &str = "abrir-recolhido.txt";
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
@@ -397,7 +398,8 @@ fn game_area(window: HWND) -> Option<RECT> {
 pub fn run() -> Result<(), String> {
     let _instance = Instance::open()?;
     let demo = std::env::args_os().any(|arg| arg == "--demo");
-    let start_hidden = std::env::args_os().any(|arg| arg == "--tray");
+    let mut start_minimized = preferences::read(START_MINIMIZED_FILE).trim() == "1";
+    let start_hidden = std::env::args_os().any(|arg| arg == "--tray") || (!demo && start_minimized);
     let root = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .parent()
@@ -434,6 +436,7 @@ pub fn run() -> Result<(), String> {
     let mut auto_capture = preferences::read("auto-capture.txt").trim() == "1";
     let mut last_autofocus = None;
     panel.set_auto_capture(auto_capture);
+    panel.set_start_minimized(start_minimized);
     let mut current_game = None::<String>;
     let mut benchmarks = Benchmarks::load();
     panel.set_benchmark_limit(benchmarks.minutes);
@@ -671,6 +674,20 @@ pub fn run() -> Result<(), String> {
                         }
                         Err(error) => message(&format!(
                             "Não foi possível salvar a captura automática. {error}"
+                        )),
+                    }
+                }
+                panel::ACTION if event.wParam == panel::START_MINIMIZED => {
+                    match preferences::write(
+                        START_MINIMIZED_FILE,
+                        if start_minimized { "0" } else { "1" },
+                    ) {
+                        Ok(()) => {
+                            start_minimized = !start_minimized;
+                            panel.set_start_minimized(start_minimized);
+                        }
+                        Err(error) => message(&format!(
+                            "Não foi possível salvar a abertura recolhida. {error}"
                         )),
                     }
                 }
@@ -998,7 +1015,10 @@ pub fn run() -> Result<(), String> {
                         None
                     } else {
                         capture.frames.lock().ok().and_then(|mut frames| {
-                            frames.snapshot(Instant::now(), appearance.show_low)
+                            frames.snapshot(
+                                Instant::now(),
+                                appearance.show_low && appearance.metrics.shows(Metric::Fps),
+                            )
                         })
                     };
                     view.status = if failed {
@@ -2019,6 +2039,61 @@ fn indicator_color(level: Level) -> COLORREF {
     }
 }
 
+fn draw_fps_card(
+    canvas: &Canvas,
+    view: &View,
+    (left, top, width): (i32, i32, i32),
+    compact: bool,
+    dashboard: bool,
+    fps_color: COLORREF,
+) {
+    let theme = view.appearance.palette();
+    let frames = view.frames.as_ref();
+    let columns = if view.appearance.show_low { 3 } else { 2 };
+    let column = width / columns;
+    let (title_y, number_y, api_y, title_size, number_size) = if compact {
+        (2, 13, 29, 10, 15)
+    } else if dashboard {
+        (11, 32, 75, 15, 32)
+    } else {
+        (7, 23, 53, 11, if column < 56 { 17 } else { 22 })
+    };
+    for (index, (label, value)) in [
+        ("FPS", frames.and_then(|frame| frame.fps)),
+        ("Média", frames.and_then(|frame| frame.average_fps)),
+        ("1% low", frames.and_then(|frame| frame.low_fps)),
+    ]
+    .into_iter()
+    .take(columns as usize)
+    .enumerate()
+    {
+        let x = left + index as i32 * column;
+        canvas.text(
+            (x, top + title_y, column - 2),
+            title_size,
+            600,
+            theme.muted,
+            label,
+        );
+        canvas.text(
+            (x, top + number_y, column - 2),
+            number_size,
+            700,
+            if index == 0 { fps_color } else { theme.text },
+            &metric(value, 0, ""),
+        );
+    }
+    let api = frames
+        .and_then(|frame| frame.api)
+        .map_or("API —", GraphicsApi::label);
+    if compact {
+        canvas.text((left, top + api_y, width), 9, 600, theme.muted, api);
+    } else {
+        canvas.round((left, top + api_y, 53, 19), 7, theme.line);
+        canvas.text((left + 6, top + api_y + 1, 44), 11, 600, theme.text, api);
+    }
+}
+
 fn draw(dc: HDC, view: &View, fonts: &FontCache) {
     let canvas = Canvas {
         dc,
@@ -2082,14 +2157,6 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
     } else {
         &view.status
     };
-    let low = if appearance.show_low {
-        format!(
-            "1% low  {}",
-            metric(frames.and_then(|frame| frame.low_fps), 0, " FPS")
-        )
-    } else {
-        String::new()
-    };
     if dashboard {
         canvas.text(
             (grid.margin + 15, 49, width - 270),
@@ -2109,7 +2176,6 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             if view.recording { accent } else { theme.muted },
             status,
         );
-        canvas.text((width - 249, 48, 218), 14, 600, theme.text, &low);
         if appearance.metrics.shows(Metric::Frame) {
             canvas.round((22, 80, width - 44, 142), 18, theme.card);
             canvas.text(
@@ -2123,34 +2189,14 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             canvas.text((width - 247, 94, 205), 14, 600, theme.muted, &detail);
             canvas.chart((39, 132, width - 78, 65), history, accent, theme.line);
         }
-    } else {
-        let low_width = if low.is_empty() {
-            0
-        } else if compact {
-            98
-        } else {
-            109
-        };
+    } else if width > 160 {
         canvas.text(
-            (
-                width - grid.margin - low_width,
-                if compact { 10 } else { 13 },
-                low_width,
-            ),
+            (80, if compact { 10 } else { 13 }, width - 94),
             11,
-            600,
+            500,
             theme.muted,
-            &low,
+            status,
         );
-        if width - low_width > 160 {
-            canvas.text(
-                (80, if compact { 10 } else { 13 }, width - low_width - 94),
-                11,
-                500,
-                theme.muted,
-                status,
-            );
-        }
     }
 
     use crate::metrics::HardwareGroup;
@@ -2221,7 +2267,6 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         };
         let label_color = group.map_or(theme.muted, |group| appearance.group_color(group));
         let current = view.sample(field);
-        let value = formatted_sample(field, current);
         let thermal_limit = field
             .thermal_slot()
             .and_then(|slot| view.thermal_limits[slot]);
@@ -2232,13 +2277,7 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         };
         let value_color = level.map_or(theme.text, indicator_color);
         let (label, detail) = match field {
-            Metric::Fps => (
-                "FPS",
-                frames
-                    .and_then(|frame| frame.api)
-                    .map_or("API —", GraphicsApi::label)
-                    .to_owned(),
-            ),
+            Metric::Fps => ("FPS", String::new()),
             Metric::Frame => (
                 "Tempo do frame",
                 format!("Pico recente  {}", metric(peak, 2, " ms")),
@@ -2346,6 +2385,18 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
                 );
             }
         }
+        if field == Metric::Fps {
+            draw_fps_card(
+                &canvas,
+                view,
+                (left, y, text_width),
+                compact,
+                dashboard,
+                value_color,
+            );
+            continue;
+        }
+        let value = formatted_sample(field, current);
         if compact {
             let label = match field {
                 Metric::Cpu | Metric::Gpu if group_bounds.is_some() => "Uso",
@@ -2359,9 +2410,7 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
                 _ => label,
             };
             let detail = match field {
-                Metric::Fps | Metric::Cpu | Metric::Gpu | Metric::Ram | Metric::Vram => {
-                    detail.as_str()
-                }
+                Metric::Cpu | Metric::Gpu | Metric::Ram | Metric::Vram => detail.as_str(),
                 _ => "",
             };
             let label_width = if detail.is_empty() { text_width } else { 48 };
@@ -2377,11 +2426,6 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
                 );
             }
             continue;
-        }
-        if field == Metric::Fps {
-            let badge = x + card_width - inset - 56;
-            canvas.round((badge, y + 9, 56, 21), 9, theme.line);
-            canvas.text((badge + 7, y + 11, 45), 11, 600, theme.text, &detail);
         }
         canvas.text(
             (left, y + if dashboard { 11 } else { 7 }, text_width),
@@ -2399,7 +2443,7 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         );
         if field == Metric::Frame && !dashboard {
             canvas.chart((left, y + 57, text_width, 12), history, accent, theme.line);
-        } else if field != Metric::Fps {
+        } else {
             canvas.text(
                 (left, y + if dashboard { 77 } else { 55 }, text_width),
                 if dashboard { 15 } else { 11 },
@@ -2492,6 +2536,7 @@ fn update_demo(view: &mut View, seconds: f64) {
         .collect();
     view.frames = Some(FrameStats {
         fps: Some(1000.0 * history.len() as f64 / history.iter().sum::<f64>()),
+        average_fps: Some(109.0),
         frame_ms: history.last().copied(),
         history,
         api: Some(GraphicsApi::Dxgi),

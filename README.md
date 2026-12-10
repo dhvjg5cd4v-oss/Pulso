@@ -1,4 +1,4 @@
-# Pulso 0.21
+# Pulso 0.22
 
 Monitor de desempenho para jogos no Windows 10 e 11 e no Linux x86_64. O painel e a coleta de CPU e RAM são em Rust.
 
@@ -32,7 +32,7 @@ Se o painel indicar que a captura parou, selecione novamente o jogo com **Ctrl +
 
 Os menus de Aparência, GPU, Monitor e da área de notificação têm tema escuro. As opções ativas ficam marcadas, e os temas e as cores têm amostras no menu.
 
-- Em **Aparência**, escolha entre cinco temas de fundo do overlay, oito cores de destaque e cinco fontes. Você também pode ajustar o tamanho e a opacidade.
+- Em **Aparência**, escolha entre sete temas de fundo do overlay, 14 cores de destaque, oito paletas para CPU e GPU e cinco fontes. Você também pode ajustar o tamanho e a opacidade.
 - Em **Aparência → Layout**, escolha **Cartão vertical**, **Faixa horizontal**, **Painel amplo**, **Compacto** ou **Colunas CPU e GPU**. O Compacto usa cartões menores, rótulos curtos e preserva a potência ao lado do uso, os totais de RAM e VRAM e a API gráfica. O Painel amplo dá mais espaço aos números e exibe um gráfico com a métrica **Tempo do frame** ativa.
 - **Colunas CPU e GPU** coloca a CPU e a RAM à esquerda, e a GPU e a VRAM à direita. FPS e tempo do frame ficam abaixo. Em **Aparência → Cores CPU/GPU**, escolha a combinação de cores. A primeira cor é da CPU e a segunda é da GPU. As cores também identificam os cartões nos outros layouts.
 - Em **Métricas**, use **Mostrar**, **Ocultar**, **Subir** e **Descer** para montar o overlay. A ordem padrão da segunda página inclui **Frequência da CPU** e **Ventoinha do radiador**. **Agrupar CPU e GPU** ativa o layout de colunas e reúne os cartões relacionados. A ordem pode ser ajustada depois com **Subir** e **Descer**.
@@ -42,7 +42,7 @@ Os menus de Aparência, GPU, Monitor e da área de notificação têm tema escur
 - **Sistema → Captura automática** acompanha, ao receber foco, os jogos que você já selecionou e cujo caminho completo o Windows conseguiu identificar. A opção vem desativada e só alterna a captura fora de benchmarks. Se um jogo mudar de pasta, selecione-o manualmente uma vez. O Pulso recupera as personalizações quando encontra um único perfil com o mesmo nome de executável e o caminho anterior já não existe.
 - A escolha de monitor acompanha o identificador do dispositivo fornecido pelo Windows, inclusive se o número da tela mudar. Preferências antigas são convertidas para a tela conectada que corresponde ao número salvo. Se o dispositivo salvo ficar indisponível, o overlay volta para a janela do jogo.
 - Em **Aparência → Posição**, escolha um canto ou centralize o overlay no topo ou no rodapé. O Pulso salva a posição pelo caminho do executável selecionado. Antes de selecionar um jogo, o menu define a posição padrão.
-- **Aparência → 1% low** adiciona uma leitura opcional calculada pela média dos tempos dos 1% de frames mais lentos dos últimos 30 segundos. O cálculo usa até 30 segundos de histórico. A leitura começa após pelo menos 5 segundos e 500 amostras, ou quando praticamente toda a janela está preenchida e há pelo menos 120 amostras.
+- O cartão de **FPS** reúne a leitura atual, a média móvel dos últimos 30 segundos e o **1% low**. O 1% low usa os tempos dos 1% de frames mais lentos da mesma janela e pode ser ocultado em **Aparência → 1% low**. A leitura começa após pelo menos 5 segundos e 500 amostras, ou quando praticamente toda a janela está preenchida e há pelo menos 120 amostras.
 
 ## Benchmark
 
@@ -56,6 +56,7 @@ Em **Benchmark → Comparar FrameGen**, selecione os CSVs de duas gravações da
 
 - No instalador, marque **Iniciar o Pulso como administrador ao entrar no Windows** para criar uma tarefa de login para a conta administradora usada na instalação. A tarefa abre o Pulso recolhido. Para removê-la, desmarque a opção ao executar novamente o instalador ou desinstale o Pulso.
 - **Sistema → Iniciar no Windows** configura o início recolhido com as permissões normais da conta. Quando o instalador já configurou uma tarefa, o botão indica **Iniciar no Windows · tarefa**.
+- **Sistema → Abrir recolhido** faz o Pulso abrir na bandeja também quando iniciado manualmente. Clique no ícone perto do relógio para abrir o painel.
 - O Pulso consulta novas versões ao iniciar e a cada seis horas enquanto estiver aberto. Se houver uma versão disponível, **Visão geral** mostra o número da versão e o botão **Atualizar Pulso**, e **Sistema** recebe um indicador. A consulta automática baixa somente as informações da versão.
 - Em **Sistema → Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. Os componentes incluídos recebem as versões do pacote, e as preferências são preservadas.
 - A consulta de versões e o download usam o GitHub público. Para migrar da edição portátil para a instalada, encerre a antiga e execute o instalador uma vez.

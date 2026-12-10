@@ -50,7 +50,7 @@ const UPDATE_SYSTEM_NOTICE: usize = 211;
 pub const RESET_SHORTCUTS: usize = 109;
 pub const SHORTCUT_BASE: usize = 110;
 const SHORTCUT_HINT: usize = 204;
-const COLOR_BASE: usize = 300;
+const COLOR_BASE: usize = 5500;
 const FONT_BASE: usize = 310;
 const THEME_BASE: usize = 320;
 const SIZE_BASE: usize = 330;
@@ -59,6 +59,7 @@ pub const CORNER_BASE: usize = 350;
 const LOW: usize = 360;
 pub const STARTUP: usize = 361;
 pub const AUTO_CAPTURE: usize = 362;
+pub const START_MINIMIZED: usize = 363;
 const LAYOUT_BASE: usize = 370;
 const GROUP_PALETTE_BASE: usize = 380;
 pub const GPU_BASE: usize = 400;
@@ -460,7 +461,8 @@ const SYSTEM_ITEMS: &[Item] = &[
     Item::action(STARTUP, "", ACTION_LEFT, 269),
     Item::action(UPDATE, "Buscar atualizações", ACTION_RIGHT, 269),
     Item::action(AUTO_CAPTURE, "", ACTION_LEFT, 311),
-    Item::new(UPDATE_SYSTEM_NOTICE, "", (ACTION_RIGHT, 320, 209, 23), 1),
+    Item::action(START_MINIMIZED, "", ACTION_RIGHT, 311),
+    Item::new(UPDATE_SYSTEM_NOTICE, "", (ACTION_LEFT, 379, 209, 23), 1),
     Item::action(QUIT, "Encerrar Pulso", ACTION_RIGHT, 371),
 ];
 
@@ -530,6 +532,18 @@ mod layout_tests {
         for item in SHELL_ITEMS.iter().filter(|item| item.is_button()) {
             assert_eq!((item.bounds.2, item.bounds.3), (128, BUTTON_HEIGHT));
         }
+    }
+
+    #[test]
+    fn every_accent_option_maps_to_its_own_color() {
+        let mut appearance = Appearance::default();
+        for (index, (_, color)) in COLORS.into_iter().enumerate() {
+            assert!(apply_appearance_choice(&mut appearance, COLOR_BASE + index));
+            assert_eq!(appearance.accent(), color);
+        }
+        assert!(apply_appearance_choice(&mut appearance, FONT_BASE + 1));
+        assert_eq!(appearance.font, 1);
+        assert_eq!(appearance.color, COLORS.len() - 1);
     }
 
     #[test]
@@ -615,7 +629,11 @@ mod layout_tests {
                     assert_width(dc, label, available, dpi);
                 }
             }
-            for label in ["Iniciar no Windows · não", "Captura automática · não"] {
+            for label in [
+                "Iniciar no Windows · não",
+                "Captura automática · não",
+                "Abrir recolhido · não",
+            ] {
                 assert_width(
                     dc,
                     label,
@@ -1633,6 +1651,17 @@ impl Panel {
         );
     }
 
+    pub fn set_start_minimized(&self, enabled: bool) {
+        self.update_text_if_changed(
+            START_MINIMIZED,
+            if enabled {
+                "Abrir recolhido · sim"
+            } else {
+                "Abrir recolhido · não"
+            },
+        );
+    }
+
     pub fn set_profile(&self, game: bool, custom: bool) {
         self.update_text(
             PROFILE_SCOPE,
@@ -2027,6 +2056,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                             | RESET_SHORTCUTS
                             | STARTUP
                             | AUTO_CAPTURE
+                            | START_MINIMIZED
                             | LOW
                             | RESTORE_PROFILE
                             | BENCHMARK

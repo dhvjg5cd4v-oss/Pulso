@@ -5,7 +5,7 @@ use crate::{
 };
 use windows_sys::Win32::Foundation::COLORREF;
 
-pub const COLORS: [(&str, COLORREF); 8] = [
+pub const COLORS: [(&str, COLORREF); 14] = [
     ("Menta", rgb(138, 234, 211)),
     ("Lavanda", rgb(201, 181, 255)),
     ("Azul", rgb(152, 205, 255)),
@@ -14,13 +14,24 @@ pub const COLORS: [(&str, COLORREF); 8] = [
     ("Amarelo", rgb(255, 223, 142)),
     ("Turquesa", rgb(114, 229, 235)),
     ("Branco", rgb(239, 246, 250)),
+    ("Cobalto", rgb(125, 166, 255)),
+    ("Cereja", rgb(255, 123, 153)),
+    ("Orquídea", rgb(232, 153, 247)),
+    ("Lima", rgb(192, 232, 115)),
+    ("Âmbar", rgb(255, 179, 102)),
+    ("Prata", rgb(191, 204, 220)),
 ];
 
 pub const FONTS: [&str; 5] = ["Segoe UI", "Arial", "Consolas", "Tahoma", "Verdana"];
-pub const GROUP_PALETTES: [(&str, [COLORREF; 2]); 3] = [
+pub const GROUP_PALETTES: [(&str, [COLORREF; 2]); 8] = [
     ("Azul e âmbar", [rgb(152, 205, 255), rgb(255, 207, 139)]),
     ("Menta e lavanda", [rgb(138, 234, 211), rgb(201, 181, 255)]),
     ("Turquesa e coral", [rgb(114, 229, 235), rgb(255, 156, 164)]),
+    ("Lavanda e lima", [rgb(201, 181, 255), rgb(192, 232, 115)]),
+    ("Lima e cobalto", [rgb(192, 232, 115), rgb(125, 166, 255)]),
+    ("Prata e cereja", [rgb(191, 204, 220), rgb(255, 123, 153)]),
+    ("Âmbar e turquesa", [rgb(255, 179, 102), rgb(114, 229, 235)]),
+    ("Orquídea e menta", [rgb(232, 153, 247), rgb(138, 234, 211)]),
 ];
 
 pub struct Theme {
@@ -32,7 +43,7 @@ pub struct Theme {
     pub muted: COLORREF,
 }
 
-pub const THEMES: [Theme; 5] = [
+pub const THEMES: [Theme; 7] = [
     Theme {
         name: "Grafite",
         background: rgb(18, 22, 29),
@@ -72,6 +83,22 @@ pub const THEMES: [Theme; 5] = [
         line: rgb(58, 58, 58),
         text: rgb(247, 247, 247),
         muted: rgb(186, 186, 186),
+    },
+    Theme {
+        name: "Petróleo",
+        background: rgb(12, 29, 33),
+        card: rgb(22, 43, 48),
+        line: rgb(56, 81, 88),
+        text: rgb(232, 249, 247),
+        muted: rgb(173, 207, 207),
+    },
+    Theme {
+        name: "Terracota",
+        background: rgb(35, 23, 22),
+        card: rgb(52, 34, 32),
+        line: rgb(91, 62, 55),
+        text: rgb(255, 242, 233),
+        muted: rgb(220, 189, 176),
     },
 ];
 
@@ -160,7 +187,7 @@ impl Default for Appearance {
             opacity: 2,
             layout: 0,
             corner: 0,
-            show_low: false,
+            show_low: true,
             show_graphs: false,
             metrics: Metrics::default(),
         }
