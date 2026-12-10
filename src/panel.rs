@@ -116,7 +116,14 @@ const SIDEBAR_WIDTH: i32 = 152;
 const SIDEBAR: COLORREF = rgb(13, 17, 23);
 const PANEL_TEXT: COLORREF = rgb(210, 221, 232);
 const DISABLED_TEXT: COLORREF = rgb(156, 172, 190);
-const PANEL_FONTS: [(i32, i32); 5] = [(30, 700), (16, 500), (21, 600), (13, 700), (14, 600)];
+const PANEL_FONTS: [(i32, i32); 6] = [
+    (30, 700),
+    (16, 500),
+    (21, 600),
+    (13, 700),
+    (14, 600),
+    (12, 600),
+];
 const ACTION_LEFT: i32 = 192;
 const ACTION_RIGHT: i32 = 413;
 const ACTION_WIDTH: i32 = 209;
@@ -288,14 +295,14 @@ const APPEARANCE_ITEMS: &[Item] = &[
         SIZE_LABEL,
         "Tamanho 50–150%",
         (202, SIZE_ROW + 6, 127, 20),
-        4,
+        5,
     ),
     Item::new(SIZE_INPUT, "", (341, SIZE_ROW + 8, 33, 17), 4),
     Item::new(
         OPACITY_LABEL,
         "Opacidade 50–100%",
         (202, OPACITY_ROW + 6, 127, 20),
-        4,
+        5,
     ),
     Item::new(OPACITY_INPUT, "", (341, OPACITY_ROW + 8, 33, 17), 4),
     Item::new(LOW, "", (192, 342, ACTION_WIDTH, COMPACT_HEIGHT), 4),
@@ -696,13 +703,6 @@ mod layout_tests {
             let font = panel_font(dpi, size, weight);
             assert!(!font.is_null());
             let previous = unsafe { SelectObject(dc, font) };
-            for &item in APPEARANCE_ITEMS
-                .iter()
-                .filter(|item| matches!(item.id, SIZE_LABEL | OPACITY_LABEL))
-            {
-                let rect = smaller.item(item, Some(Page::Appearance));
-                assert_width(dc, item.text, rect.right - rect.left, dpi);
-            }
             for layout in [smaller, expanded] {
                 for (offset, label) in [(1, "Ocultar"), (2, "Subir"), (3, "Descer"), (1, "Mostrar")]
                 {
@@ -738,6 +738,20 @@ mod layout_tests {
                     scale(ACTION_WIDTH - BUTTON_PADDING - MENU_ARROW_PADDING, dpi),
                     dpi,
                 );
+            }
+            unsafe {
+                SelectObject(dc, previous);
+                DeleteObject(font);
+            }
+            let (size, weight) = PANEL_FONTS[5];
+            let font = panel_font(dpi, size, weight);
+            let previous = unsafe { SelectObject(dc, font) };
+            for &item in APPEARANCE_ITEMS
+                .iter()
+                .filter(|item| matches!(item.id, SIZE_LABEL | OPACITY_LABEL))
+            {
+                let rect = smaller.item(item, Some(Page::Appearance));
+                assert_width(dc, item.text, rect.right - rect.left, dpi);
             }
             unsafe {
                 SelectObject(dc, previous);
@@ -1166,7 +1180,7 @@ impl PanelLayout {
         let (x, y, width, height) = self.content((ACTION_LEFT, y, ACTION_WIDTH, COMPACT_HEIGHT));
         let s = |value| scale(value, self.dpi);
         let container = pixels((x, y, width.min(ACTION_WIDTH + 80), height), self.dpi);
-        let right = container.right - s(7);
+        let right = container.right - s(6);
         let field_height = s(23);
         let center = (container.top + container.bottom) / 2;
         let top = center - field_height / 2;
@@ -1183,7 +1197,7 @@ impl PanelLayout {
             field,
             label: RECT {
                 left: container.left + s(BUTTON_PADDING),
-                right: field.left - s(6),
+                right: field.left - s(4),
                 top: container.top + s(4),
                 bottom: container.bottom - s(4),
             },
@@ -1269,7 +1283,7 @@ struct State {
     button: HBRUSH,
     controls: RefCell<Vec<(HWND, Item, Option<Page>)>>,
     switches: RefCell<BTreeMap<usize, SwitchMotion>>,
-    fonts: RefCell<[HFONT; 5]>,
+    fonts: RefCell<[HFONT; PANEL_FONTS.len()]>,
 }
 
 impl State {
@@ -1416,7 +1430,7 @@ impl State {
         unsafe { RedrawWindow(window, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN) };
     }
 
-    fn update_fonts(&self, dpi: u32) -> [HFONT; 5] {
+    fn update_fonts(&self, dpi: u32) -> [HFONT; PANEL_FONTS.len()] {
         let fonts = PANEL_FONTS.map(|(size, weight)| panel_font(dpi, size, weight));
         let logo = unsafe {
             LoadImageW(
@@ -1671,7 +1685,7 @@ impl Panel {
                 button: CreateSolidBrush(BUTTON),
                 controls: RefCell::new(Vec::new()),
                 switches: RefCell::new(BTreeMap::new()),
-                fonts: RefCell::new([null_mut(); 5]),
+                fonts: RefCell::new([null_mut(); PANEL_FONTS.len()]),
             });
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -2401,7 +2415,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let dc = w as HDC;
                 let item = state.item_for(l as HWND);
                 let ink = match item.map(|item| item.font) {
-                    Some(0 | 2 | 4) => WHITE,
+                    Some(0 | 2 | 4 | 5) => WHITE,
                     Some(3) => state.appearance.get().accent(),
                     _ => PANEL_TEXT,
                 };
