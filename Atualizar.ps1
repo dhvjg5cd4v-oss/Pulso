@@ -45,7 +45,7 @@ function Wait-ForUpdateConsent([string]$version, [Diagnostics.Process]$parent) {
 function Get-InstalledDirectory {
     if ($env:OS -ne 'Windows_NT') { return $null }
     foreach ($key in 'HKLM:\Software\Pulso', 'HKCU:\Software\Pulso') {
-        $directory = Get-ItemPropertyValue -LiteralPath $key -Name InstallDir -ErrorAction SilentlyContinue
+        $directory = (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue).InstallDir
         if ($directory -and [IO.Path]::GetFullPath($directory).TrimEnd('\') -eq [IO.Path]::GetFullPath($root).TrimEnd('\')) {
             return $directory
         }

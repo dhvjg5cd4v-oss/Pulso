@@ -84,7 +84,7 @@ $ErrorActionPreference = 'Stop'
         $task.Task.Actions.Exec.Arguments -ne '--tray' -or
         $task.Task.Actions.Exec.WorkingDirectory -ne $directory -or
         (Get-ItemPropertyValue -LiteralPath $registry -Name StartupTask) -ne $installed.FullName -or
-        (Get-ItemPropertyValue -LiteralPath $runKey -Name Pulso -ErrorAction SilentlyContinue) -or
+        (Get-ItemProperty -LiteralPath $runKey -ErrorAction SilentlyContinue).Pulso -or
         (Test-Path -LiteralPath (Join-Path $directory 'Demonstracao.cmd'))) {
         throw 'A reinstalação não configurou corretamente a tarefa e a migração do início automático.'
     }
@@ -100,14 +100,14 @@ $ErrorActionPreference = 'Stop'
     $process = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $installed.FullName) -or
         (Test-Path -LiteralPath $presentMon) -or (Test-Path -LiteralPath $library) -or
-        (Test-Path -LiteralPath $shortcut) -or (Get-ItemPropertyValue -LiteralPath $registry -Name InstallDir -ErrorAction SilentlyContinue)) {
+        (Test-Path -LiteralPath $shortcut) -or (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).InstallDir) {
         throw 'A desinstalação não removeu os arquivos e registros gerenciados.'
     }
     if ((Get-Content -LiteralPath $sentinel -Raw) -ne 'manter') {
         throw 'A desinstalação removeu um arquivo alheio ao instalador.'
     }
     if ((Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) -or
-        (Get-ItemPropertyValue -LiteralPath $registry -Name StartupTask -ErrorAction SilentlyContinue)) {
+        (Get-ItemProperty -LiteralPath $registry -ErrorAction SilentlyContinue).StartupTask) {
         throw 'A desinstalação deixou a tarefa de início automático registrada.'
     }
 } catch {
@@ -115,7 +115,9 @@ $ErrorActionPreference = 'Stop'
     throw
 } finally {
     Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
-    Remove-ItemProperty -LiteralPath $runKey -Name Pulso -ErrorAction SilentlyContinue
+    if ((Get-ItemProperty -LiteralPath $runKey -ErrorAction SilentlyContinue).Pulso) {
+        Remove-ItemProperty -LiteralPath $runKey -Name Pulso -ErrorAction SilentlyContinue
+    }
     if (Test-Path -LiteralPath $directory) {
         Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
     }
