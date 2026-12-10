@@ -18,6 +18,7 @@ AppVersion={#AppVersion}
 AppPublisher=Pulso
 AppPublisherURL=https://github.com/dhvjg5cd4v-oss/Pulso
 DefaultDirName={commonpf}\Pulso
+UsePreviousAppDir=no
 DefaultGroupName=Pulso
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -69,39 +70,47 @@ Type: dirifempty; Name: "{app}\dependencias"
 [Code]
 const
   StartupTaskName = 'Pulso - Iniciar como administrador';
-  StartupTaskSource = 'Pulso.Setup';
+  StartupTaskSource = 'Abre o Pulso na bandeja no login da conta configurada pelo instalador.';
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   InstallKey = 'Software\Pulso';
 
-function StartupFolder(var Scheduler: Variant): Variant;
+function PowerShellLiteral(Value: String): String;
 begin
-  Scheduler := CreateOleObject('Schedule.Service');
-  Scheduler.Connect();
-  Result := Scheduler.GetFolder('\');
+  StringChangeEx(Value, '''', '''''', True);
+  Result := '''' + Value + '''';
 end;
 
-function ReadStartupTask(Folder: Variant; var Task: Variant): Boolean;
-begin
-  try
-    Task := Folder.GetTask(StartupTaskName);
-    Result := True;
-  except
-    Result := False;
-  end;
-end;
-
-function IsPulsoTask(Task: Variant): Boolean;
+procedure ConfigureStartupTask(Enable: Boolean);
 var
-  Definition, Actions, Registration, Action: Variant;
+  Script, PowerShell: String;
+  ExitCode: Integer;
 begin
-  Definition := Task.Definition;
-  Actions := Definition.Actions;
-  Registration := Definition.RegistrationInfo;
-  Result := False;
-  if (Registration.Source <> StartupTaskSource) or (Actions.Count <> 1) then
-    Exit;
-  Action := Actions.Item(1);
-  Result := CompareText(Action.Path, ExpandConstant('{app}\Pulso.exe')) = 0;
+  Script := '$ErrorActionPreference = ''Stop''; ' +
+    '$name = ' + PowerShellLiteral(StartupTaskName) + '; ' +
+    '$description = ' + PowerShellLiteral(StartupTaskSource) + '; ' +
+    '$exe = ' + PowerShellLiteral(ExpandConstant('{app}\Pulso.exe')) + '; ' +
+    '$task = Get-ScheduledTask -TaskPath ''\'' -TaskName $name -ErrorAction SilentlyContinue; ' +
+    'if ($task -and ($task.Description -ne $description -or @($task.Actions).Count -ne 1 -or ' +
+    '$task.Actions[0].Execute -ne $exe)) { throw ''Existe uma tarefa com o mesmo nome que pertence a outra instalação.'' }; ';
+  if Enable then
+    Script := Script +
+      'if ($task) { Enable-ScheduledTask -InputObject $task | Out-Null } else { ' +
+      '$user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; ' +
+      '$action = New-ScheduledTaskAction -Execute $exe -Argument ''--tray'' -WorkingDirectory (Split-Path -Parent $exe); ' +
+      '$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user; ' +
+      '$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest; ' +
+      '$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); ' +
+      'Register-ScheduledTask -TaskPath ''\'' -TaskName $name -Description $description ' +
+      '-Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null }'
+  else
+    Script := Script + 'if ($task) { Unregister-ScheduledTask -InputObject $task -Confirm:$false }';
+
+  PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  if not ExecAndLogOutput(PowerShell, '-NoProfile -NonInteractive -Command "' + Script + '"',
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode, nil) then
+    RaiseException('Não foi possível abrir o PowerShell do Windows.');
+  if ExitCode <> 0 then
+    RaiseException('O Agendador de Tarefas retornou o código ' + IntToStr(ExitCode) + '.');
 end;
 
 procedure RemoveRunEntry(Directory: String);
@@ -123,45 +132,14 @@ end;
 
 procedure RegisterStartupTask;
 var
-  Scheduler, Folder, Task, Definition, Registration, Principal, Settings, Triggers, Trigger, Actions, Action: Variant;
-  Account, Domain, PreviousDirectory: String;
+  PreviousDirectory: String;
 begin
   Log('Configurando a tarefa de início automático do Pulso.');
-  Folder := StartupFolder(Scheduler);
-  if ReadStartupTask(Folder, Task) then begin
-    if not IsPulsoTask(Task) then
-      RaiseException('Já existe uma tarefa com o mesmo nome que pertence a outra instalação.');
-    Task.Enabled := True;
-  end else begin
-    Domain := Scheduler.ConnectedDomain;
-    Account := Scheduler.ConnectedUser;
-    if Domain <> '' then
-      Account := Domain + '\' + Account;
-    Definition := Scheduler.NewTask(0);
-    Registration := Definition.RegistrationInfo;
-    Registration.Source := StartupTaskSource;
-    Registration.Description := 'Abre o Pulso na bandeja no login da conta configurada.';
-    Principal := Definition.Principal;
-    Principal.UserId := Account;
-    Principal.LogonType := 3; { TASK_LOGON_INTERACTIVE_TOKEN }
-    Principal.RunLevel := 1; { TASK_RUNLEVEL_HIGHEST }
-    Settings := Definition.Settings;
-    Settings.DisallowStartIfOnBatteries := False;
-    Settings.StopIfGoingOnBatteries := False;
-    Settings.ExecutionTimeLimit := 'PT0S';
-    Triggers := Definition.Triggers;
-    Trigger := Triggers.Create(9); { TASK_TRIGGER_LOGON }
-    Trigger.UserId := Account;
-    Actions := Definition.Actions;
-    Action := Actions.Create(0); { TASK_ACTION_EXEC }
-    Action.Path := ExpandConstant('{app}\Pulso.exe');
-    Action.Arguments := '--tray';
-    Action.WorkingDirectory := ExpandConstant('{app}');
-    Task := Folder.RegisterTaskDefinition(StartupTaskName, Definition, 2, Account, '', 3, '');
-  end;
-  Log('Tarefa de início automático do Pulso registrada.');
-  if not RegWriteStringValue(HKLM64, InstallKey, 'StartupTask', ExpandConstant('{app}\Pulso.exe')) then
+  ConfigureStartupTask(True);
+  if not RegWriteStringValue(HKLM64, InstallKey, 'StartupTask', ExpandConstant('{app}\Pulso.exe')) then begin
+    ConfigureStartupTask(False);
     RaiseException('Não foi possível registrar o estado da tarefa.');
+  end;
   RemoveRunEntry(ExpandConstant('{app}'));
   if RegQueryStringValue(HKCU, InstallKey, 'InstallDir', PreviousDirectory) then
     RemoveRunEntry(PreviousDirectory);
@@ -169,16 +147,12 @@ end;
 
 procedure RemoveStartupTask;
 var
-  Scheduler, Folder, Task: Variant;
   Path: String;
 begin
   if not RegQueryStringValue(HKLM64, InstallKey, 'StartupTask', Path) or
      (CompareText(Path, ExpandConstant('{app}\Pulso.exe')) <> 0) then
     Exit;
-  Folder := StartupFolder(Scheduler);
-  if ReadStartupTask(Folder, Task) then
-    if IsPulsoTask(Task) then
-      Folder.DeleteTask(StartupTaskName, 0);
+  ConfigureStartupTask(False);
   RegDeleteValue(HKLM64, InstallKey, 'StartupTask');
 end;
 
