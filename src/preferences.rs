@@ -328,7 +328,9 @@ mod tests {
         defaults.appearance.theme = 2;
         let mut custom = defaults.clone();
         custom.monitor = r"\.\DISPLAY2".into();
-        custom.appearance.layout = 2;
+        custom.appearance.layout = 1;
+        custom.appearance.size = 147;
+        custom.appearance.opacity = 56;
         custom
             .appearance
             .metrics

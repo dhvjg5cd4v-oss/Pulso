@@ -2199,7 +2199,11 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             Metric::GpuFan => Some(view.fan_phase[1]),
             _ => None,
         };
-        let value_width = text_width - if fan.is_some() { 22 } else { 0 };
+        let value_width = if field == Metric::Frame {
+            74
+        } else {
+            text_width - if fan.is_some() { 22 } else { 0 }
+        };
         if let Some(phase) = fan {
             canvas.fan(left + text_width - 18, y + 20, 18, phase, label_color);
         }
