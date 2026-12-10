@@ -1,5 +1,5 @@
 use crate::appearance::Appearance;
-use crate::benchmark::{DURATION_OPTIONS, Recording, SampleLimit, Summary};
+use crate::benchmark::{ComparisonRun, DURATION_OPTIONS, Recording, SampleLimit, Summary};
 use crate::displays;
 use crate::frames::{FrameStats, Frames, GraphicsApi, HISTORY, read_capture};
 use crate::hotkeys::{BENCHMARK, Chord, EXIT, Hotkeys, SELECT, TOGGLE};
@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Error};
 use std::mem::{size_of, zeroed};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,10 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    CommDlgExtendedError, GetOpenFileNameW, OFN_DONTADDTORECENT, OFN_EXPLORER, OFN_FILEMUSTEXIST,
+    OFN_NOCHANGEDIR, OPENFILENAMEW,
+};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -79,6 +83,7 @@ struct Capture {
     executable: PathBuf,
     pid: u32,
     name: String,
+    memory: Option<sensors::ProcessMemory>,
     profile: Option<String>,
     started: Instant,
 }
@@ -86,6 +91,7 @@ struct Capture {
 impl Capture {
     fn start(executable: &Path, target: ProcessIdentity) -> Result<Self, String> {
         let pid = target.pid;
+        let memory = sensors::ProcessMemory::open(pid);
         let job = WorkerJob::new().map_err(|error| format!("PresentMon: {error}"))?;
         let mut child = job
             .spawn(
@@ -123,6 +129,7 @@ impl Capture {
             executable: executable.to_owned(),
             pid,
             name: target.name,
+            memory,
             profile: target.path.map(|path| path.to_lowercase()),
             started: Instant::now(),
         })
@@ -220,6 +227,7 @@ struct View {
     cpu_percent: Option<f64>,
     ram_gib: Option<f64>,
     ram_total_gib: Option<f64>,
+    game_ram_gib: Option<f64>,
     hardware: HardwareSensors,
     cooler_id: String,
     thermal_limits: [Option<f64>; 4],
@@ -246,6 +254,7 @@ impl View {
             Metric::Cpu => self.cpu_percent,
             Metric::Gpu => h.gpu_percent,
             Metric::Ram => self.ram_gib,
+            Metric::GameRam => self.game_ram_gib,
             Metric::Vram => h.vram_gib,
             Metric::CpuTemperature => h.cpu_temperature,
             Metric::GpuTemperature => h.gpu_temperature,
@@ -540,6 +549,17 @@ pub fn run() -> Result<(), String> {
                 panel::ACTION if event.wParam == panel::OPEN_BENCHMARKS => {
                     if let Err(error) = open_benchmarks(panel.window) {
                         message(&format!("Não foi possível abrir a pasta. {error}"));
+                    }
+                }
+                panel::ACTION
+                    if matches!(
+                        event.wParam,
+                        panel::PICK_NATIVE_RUN | panel::PICK_FRAMEGEN_RUN
+                    ) =>
+                {
+                    let slot = usize::from(event.wParam == panel::PICK_FRAMEGEN_RUN);
+                    if let Err(error) = benchmarks.compare(&panel, slot) {
+                        message(&format!("Não foi possível carregar a gravação. {error}"));
                     }
                 }
                 panel::ACTION if event.wParam == panel::CPU_HELP => show_cpu_help(panel.window),
@@ -882,6 +902,7 @@ pub fn run() -> Result<(), String> {
                     view.hardware = HardwareSensors::default();
                     view.cpu_percent = None;
                     view.ram_gib = None;
+                    view.game_ram_gib = None;
                 }
                 if game_type != LeagueProcess::Client {
                     match Capture::start(&presentmon, target) {
@@ -941,7 +962,7 @@ pub fn run() -> Result<(), String> {
                 view.recording = benchmarks.started.is_some();
                 if demo {
                     update_demo(&mut view, start.elapsed().as_secs_f64());
-                } else if let Some(capture) = &capture {
+                } else if let Some(capture) = &mut capture {
                     if view.game_name != capture.name {
                         view.game_name.clone_from(&capture.name);
                     }
@@ -951,6 +972,14 @@ pub fn run() -> Result<(), String> {
                     view.cpu_percent = system.cpu_percent;
                     view.ram_gib = system.ram_gib;
                     view.ram_total_gib = installed_ram.or(system.usable_ram_gib);
+                    if stopped {
+                        view.game_ram_gib = None;
+                    } else if enabled && appearance.metrics.shows(Metric::GameRam) {
+                        view.game_ram_gib = capture
+                            .memory
+                            .as_mut()
+                            .and_then(|memory| memory.ram_gib(Instant::now()));
+                    }
                     view.hardware = hardware
                         .as_ref()
                         .and_then(|process| sensors::snapshot(&process.feed))
@@ -1128,6 +1157,7 @@ struct Benchmarks {
     active_minutes: u64,
     stop_reason: Option<&'static str>,
     export: Option<thread::JoinHandle<io::Result<Summary>>>,
+    comparison: [Option<(PathBuf, ComparisonRun)>; 2],
 }
 
 impl Benchmarks {
@@ -1144,7 +1174,38 @@ impl Benchmarks {
             active_minutes: minutes,
             stop_reason: None,
             export: None,
+            comparison: [None, None],
         }
+    }
+
+    fn compare(&mut self, panel: &Panel, slot: usize) -> io::Result<()> {
+        let Some(path) = pick_benchmark(panel.window, slot == 1)? else {
+            return Ok(());
+        };
+        let run = ComparisonRun::open(&path)?;
+        self.comparison[slot] = Some((path, run));
+        let [native, framegen] = &self.comparison;
+        let variation = match (native, framegen) {
+            (Some((left, _)), Some((right, _))) if left == right => {
+                "Escolha dois CSVs diferentes.".to_owned()
+            }
+            (Some((_, native)), Some((_, framegen))) => {
+                let change = (framegen.average_fps / native.average_fps - 1.0) * 100.0;
+                format!("Variação do FPS medido · {change:+.1}%").replace('.', ",")
+            }
+            _ => "Variação do FPS medido · —".to_owned(),
+        };
+        let describe = |run: &Option<(PathBuf, ComparisonRun)>| match run {
+            Some((path, run)) => format!(
+                "{} · {} frames\r\n{}",
+                metric(Some(run.average_fps), 1, " FPS"),
+                run.samples,
+                path.file_name().unwrap_or_default().to_string_lossy(),
+            ),
+            None => "Selecione o CSV da captura.".to_owned(),
+        };
+        panel.framegen_comparison(&describe(native), &describe(framegen), &variation);
+        Ok(())
     }
 
     fn toggle(&mut self, capture: Option<&mut Capture>) {
@@ -1289,6 +1350,44 @@ impl Benchmarks {
 
 fn benchmark_directory() -> io::Result<PathBuf> {
     preferences::path("Benchmarks").ok_or_else(|| io::Error::other("LOCALAPPDATA indisponível"))
+}
+
+fn pick_benchmark(window: HWND, framegen: bool) -> io::Result<Option<PathBuf>> {
+    let directory = benchmark_directory()?;
+    std::fs::create_dir_all(&directory)?;
+    let directory: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+    let title = wide(if framegen {
+        "Escolher captura com FrameGen"
+    } else {
+        "Escolher captura sem FrameGen"
+    });
+    let mut path = vec![0; 32_768];
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: window,
+        lpstrFilter: windows_sys::w!("CSV do Pulso (*.csv)\0*.csv\0"),
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrInitialDir: directory.as_ptr(),
+        lpstrTitle: title.as_ptr(),
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT,
+        ..Default::default()
+    };
+    if unsafe { GetOpenFileNameW(&mut dialog) } != 0 {
+        let len = path
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(path.len());
+        return std::fs::canonicalize(std::ffi::OsString::from_wide(&path[..len])).map(Some);
+    }
+    let error = unsafe { CommDlgExtendedError() };
+    if error == 0 {
+        Ok(None)
+    } else {
+        Err(io::Error::other(format!(
+            "Erro do seletor de arquivos ({error:#x})."
+        )))
+    }
 }
 
 fn open_benchmarks(window: HWND) -> io::Result<()> {
@@ -1886,7 +1985,7 @@ fn formatted_sample(field: Metric, value: Option<f64>) -> String {
         Metric::Fps => (0, ""),
         Metric::Frame => (2, " ms"),
         Metric::Cpu | Metric::Gpu => (0, "%"),
-        Metric::Ram | Metric::Vram => (1, " GiB"),
+        Metric::Ram | Metric::GameRam | Metric::Vram => (1, " GiB"),
         Metric::CpuClock => (2, " GHz"),
         Metric::GpuClock | Metric::VramClock => (0, " MHz"),
         Metric::RadiatorFan | Metric::GpuFan => (0, " RPM"),
@@ -2131,9 +2230,10 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             Metric::Cpu => (cpu, metric(h.cpu_watts, 1, " W")),
             Metric::Gpu => (gpu, metric(h.gpu_watts, 1, " W")),
             Metric::Ram => (
-                "RAM",
+                "RAM do sistema",
                 format!("Total  {}", metric(view.ram_total_gib, 1, " GiB")),
             ),
+            Metric::GameRam => ("RAM do jogo", "Memória residente".to_owned()),
             Metric::Vram => (
                 "VRAM",
                 format!("Total  {}", metric(h.vram_total_gib, 1, " GiB")),
@@ -2235,6 +2335,8 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
                 Metric::Cpu | Metric::Gpu if group_bounds.is_some() => "Uso",
                 Metric::Cpu => "CPU",
                 Metric::Gpu => "GPU",
+                Metric::Ram => "RAM sist.",
+                Metric::GameRam => "RAM jogo",
                 Metric::CpuTemperature => "Temp. CPU",
                 Metric::GpuTemperature => "Temp. GPU",
                 Metric::VramTemperature => "Temp. VRAM",
@@ -2386,6 +2488,7 @@ fn update_demo(view: &mut View, seconds: f64) {
     }
     view.ram_gib = Some(11.2);
     view.ram_total_gib = Some(32.0);
+    view.game_ram_gib = Some(4.6);
     view.hardware.cpu_watts = Some(46.2);
     view.hardware.cpu_temperature = Some(62.0);
     view.thermal_limits = [Some(89.0), Some(90.0), Some(105.0), Some(105.0)];

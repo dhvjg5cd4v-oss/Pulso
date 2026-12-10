@@ -76,12 +76,19 @@ const NAV_BENCHMARK: usize = 125;
 pub const RESTORE_PROFILE: usize = 137;
 pub const BENCHMARK: usize = 138;
 pub const OPEN_BENCHMARKS: usize = 139;
+const COMPARE_FRAMEGEN: usize = 147;
+pub const PICK_NATIVE_RUN: usize = 148;
+pub const PICK_FRAMEGEN_RUN: usize = 149;
+const BACK_TO_BENCHMARK: usize = 150;
 const PROFILE_SCOPE: usize = 206;
 const LARGER_PREVIEW: usize = 140;
 const CLOSE_PREVIEW: usize = 141;
 const BENCHMARK_STATUS: usize = 207;
 const BENCHMARK_DETAIL: usize = 208;
 const BENCHMARK_SUMMARY: usize = 209;
+const NATIVE_RUN: usize = 212;
+const FRAMEGEN_RUN: usize = 213;
+const FPS_VARIATION: usize = 214;
 const METRIC_LABEL: usize = 5100;
 const METRIC_PAGE_LABEL: usize = 5110;
 pub const METRIC_PREVIOUS: usize = 5111;
@@ -144,6 +151,7 @@ enum Page {
     Preview,
     Metrics,
     Benchmark,
+    FrameGen,
     Shortcuts,
     System,
 }
@@ -167,6 +175,11 @@ impl Page {
             Self::Appearance | Self::Preview => &[(174, 75, 466, 315)],
             Self::Metrics => &[(174, 75, 466, 303)],
             Self::Benchmark => &[(174, 75, 466, 142), (174, 232, 466, 156)],
+            Self::FrameGen => &[
+                (174, 75, 466, 96),
+                (174, 183, 466, 96),
+                (174, 291, 466, 104),
+            ],
             Self::Shortcuts => &[(174, 75, 466, 297)],
             Self::System => &[(174, 75, 466, 131), (174, 222, 466, 138)],
         }
@@ -353,11 +366,45 @@ const BENCHMARK_ITEMS: &[Item] = &[
     ),
     Item::action(BENCHMARK, "Iniciar gravação", ACTION_LEFT, 168),
     Item::action(OPEN_BENCHMARKS, "Abrir pasta dos CSVs", ACTION_RIGHT, 168),
-    Item::new(0, "ÚLTIMA SESSÃO", (192, 249, 427, 20), 3),
+    Item::new(0, "ÚLTIMA SESSÃO", (192, 251, 210, 20), 3),
+    Item::action(COMPARE_FRAMEGEN, "Comparar FrameGen", ACTION_RIGHT, 243),
     Item::new(
         BENCHMARK_SUMMARY,
         "Nenhuma sessão nesta execução.",
-        (192, 280, 428, 83),
+        (192, 287, 428, 83),
+        1,
+    ),
+];
+
+const FRAMEGEN_ITEMS: &[Item] = &[
+    Item::new(0, "FrameGen", (174, 18, 238, 42), 0),
+    Item::action(BACK_TO_BENCHMARK, "Voltar ao benchmark", ACTION_RIGHT, 21),
+    Item::new(0, "Sem FrameGen", (192, 87, 200, 28), 2),
+    Item::action(PICK_NATIVE_RUN, "Escolher CSV", ACTION_RIGHT, 84),
+    Item::new(
+        NATIVE_RUN,
+        "Selecione o CSV da captura.",
+        (192, 125, 428, 43),
+        1,
+    ),
+    Item::new(0, "Com FrameGen", (192, 195, 200, 28), 2),
+    Item::action(PICK_FRAMEGEN_RUN, "Escolher CSV", ACTION_RIGHT, 192),
+    Item::new(
+        FRAMEGEN_RUN,
+        "Selecione o CSV da captura.",
+        (192, 233, 428, 43),
+        1,
+    ),
+    Item::new(
+        FPS_VARIATION,
+        "Variação do FPS medido · —",
+        (192, 302, 428, 27),
+        2,
+    ),
+    Item::new(
+        0,
+        "Grave a mesma cena com o FrameGen desligado e ligado. O PresentMon mede as apresentações do jogo.",
+        (192, 338, 428, 48),
         1,
     ),
 ];
@@ -457,6 +504,7 @@ const SECTIONS: &[(Option<Page>, &[Item])] = &[
     ),
     (Some(Page::Metrics), &METRIC_ROWS),
     (Some(Page::Benchmark), BENCHMARK_ITEMS),
+    (Some(Page::FrameGen), FRAMEGEN_ITEMS),
     (Some(Page::Shortcuts), SHORTCUT_ITEMS),
     (Some(Page::System), SYSTEM_ITEMS),
 ];
@@ -676,6 +724,21 @@ mod layout_tests {
         check_metric_toggle_paints_immediately(&panel);
         check_second_metric_page(&panel);
         check_update_notice(&panel);
+        unsafe {
+            SendMessageW(window, WM_COMMAND, NAV_BENCHMARK, 0);
+            SendMessageW(window, WM_COMMAND, COMPARE_FRAMEGEN, 0);
+            assert_ne!(
+                IsWindowVisible(GetDlgItem(window, PICK_NATIVE_RUN as i32)),
+                0
+            );
+            assert_ne!(
+                IsWindowVisible(GetDlgItem(window, PICK_FRAMEGEN_RUN as i32)),
+                0
+            );
+            assert_eq!(IsWindowVisible(GetDlgItem(window, BENCHMARK as i32)), 0);
+            SendMessageW(window, WM_COMMAND, BACK_TO_BENCHMARK, 0);
+            assert_ne!(IsWindowVisible(GetDlgItem(window, BENCHMARK as i32)), 0);
+        }
         if panel.state.tray.get() {
             hide_to_tray(window, &panel.state);
             assert_eq!(unsafe { IsWindowVisible(window) }, 0);
@@ -729,12 +792,12 @@ mod layout_tests {
                 String::from_utf16_lossy(&label[..length as usize]),
                 Metric::GpuHotspot.label()
             );
+            let last = GetDlgItem(window, (METRIC_LABEL + METRICS_PER_PAGE - 1) as i32);
+            assert_ne!(IsWindowVisible(last), 0);
+            let length = GetWindowTextW(last, label.as_mut_ptr(), label.len() as i32);
             assert_eq!(
-                IsWindowVisible(GetDlgItem(
-                    window,
-                    (METRIC_LABEL + METRICS_PER_PAGE - 1) as i32
-                )),
-                0
+                String::from_utf16_lossy(&label[..length as usize]),
+                Metric::GameRam.label()
             );
             SendMessageW(GetDlgItem(window, METRIC_BASE as i32), BM_CLICK, 0, 0);
             let mut event = MSG::default();
@@ -1630,6 +1693,12 @@ impl Panel {
         self.update_text(BENCHMARK_SUMMARY, text);
     }
 
+    pub fn framegen_comparison(&self, native: &str, framegen: &str, variation: &str) {
+        self.update_text(NATIVE_RUN, native);
+        self.update_text(FRAMEGEN_RUN, framegen);
+        self.update_text(FPS_VARIATION, variation);
+    }
+
     pub fn set_monitor_id(&self, id: &str) {
         id.clone_into(&mut self.state.monitor_id.borrow_mut());
     }
@@ -1920,6 +1989,10 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     state.show_page(window, Page::Preview);
                 } else if id == CLOSE_PREVIEW {
                     state.show_page(window, Page::Appearance);
+                } else if id == COMPARE_FRAMEGEN {
+                    state.show_page(window, Page::FrameGen);
+                } else if id == BACK_TO_BENCHMARK {
+                    state.show_page(window, Page::Benchmark);
                 } else if let Some(page) = Page::for_navigation(id) {
                     state.show_page(window, page);
                 } else if (PICK_LAYOUT..=PICK_OPACITY).contains(&id) || id == PICK_GROUP_PALETTE {
@@ -1956,6 +2029,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                             | RESTORE_PROFILE
                             | BENCHMARK
                             | OPEN_BENCHMARKS
+                            | PICK_NATIVE_RUN
+                            | PICK_FRAMEGEN_RUN
                             | METRIC_PREVIOUS
                             | METRIC_NEXT
                             | GROUP_METRICS
@@ -2274,7 +2349,9 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
     let nav = Page::for_navigation(id);
     let in_sidebar = nav.is_some() || id == HIDE;
     let active = nav.is_some_and(|section| {
-        section == page || (section == Page::Appearance && page == Page::Preview)
+        section == page
+            || (section == Page::Appearance && page == Page::Preview)
+            || (section == Page::Benchmark && page == Page::FrameGen)
     });
     let primary = matches!(id, CHOOSE_WINDOW | BENCHMARK | UPDATE_OVERVIEW)
         || id == UPDATE && state.update_available.get();

@@ -15,6 +15,7 @@ pub enum Metric {
     GpuFan,
     CpuClock,
     RadiatorFan,
+    GameRam,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +27,7 @@ pub enum HardwareGroup {
 // Keep the metrics bitset wide enough for every card.
 const _: () = assert!(METRICS.len() <= u16::BITS as usize);
 
-pub const METRICS: [Metric; 15] = [
+pub const METRICS: [Metric; 16] = [
     Metric::Fps,
     Metric::Frame,
     Metric::Cpu,
@@ -42,6 +43,7 @@ pub const METRICS: [Metric; 15] = [
     Metric::GpuFan,
     Metric::CpuClock,
     Metric::RadiatorFan,
+    Metric::GameRam,
 ];
 
 impl Metric {
@@ -63,7 +65,8 @@ impl Metric {
             Self::Frame => "Tempo do frame",
             Self::Cpu => "Uso e potência da CPU",
             Self::Gpu => "Uso e potência da GPU",
-            Self::Ram => "RAM",
+            Self::Ram => "RAM do sistema",
+            Self::GameRam => "RAM do jogo",
             Self::Vram => "VRAM",
             Self::CpuTemperature => "Temperatura da CPU",
             Self::GpuTemperature => "Temperatura da GPU",
@@ -84,6 +87,7 @@ impl Metric {
             Self::Cpu => "cpu",
             Self::Gpu => "gpu",
             Self::Ram => "ram",
+            Self::GameRam => "game-ram",
             Self::Vram => "vram",
             Self::CpuTemperature => "cpu-temp",
             Self::GpuTemperature => "gpu-temp",
@@ -99,9 +103,12 @@ impl Metric {
 
     pub fn hardware_group(self) -> Option<HardwareGroup> {
         match self {
-            Self::Cpu | Self::CpuTemperature | Self::CpuClock | Self::RadiatorFan | Self::Ram => {
-                Some(HardwareGroup::Cpu)
-            }
+            Self::Cpu
+            | Self::CpuTemperature
+            | Self::CpuClock
+            | Self::RadiatorFan
+            | Self::Ram
+            | Self::GameRam => Some(HardwareGroup::Cpu),
             Self::Gpu
             | Self::Vram
             | Self::GpuTemperature
@@ -114,7 +121,7 @@ impl Metric {
         }
     }
 
-    fn bit(self) -> u16 {
+    const fn bit(self) -> u16 {
         1 << self as u8
     }
 }
@@ -129,7 +136,7 @@ impl Default for Metrics {
     fn default() -> Self {
         Self {
             order: METRICS,
-            mask: 0b0011_1111,
+            mask: 0b0011_1111 | Metric::GameRam.bit(),
         }
     }
 }

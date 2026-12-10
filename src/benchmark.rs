@@ -134,6 +134,65 @@ impl Summary {
     }
 }
 
+pub struct ComparisonRun {
+    pub average_fps: f64,
+    pub samples: usize,
+}
+
+impl ComparisonRun {
+    #[cfg(windows)]
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Self::read(fs::File::open(path)?)
+    }
+
+    fn read(input: impl io::Read) -> io::Result<Self> {
+        let mut csv = csv::Reader::from_reader(input);
+        let column = csv
+            .headers()?
+            .iter()
+            .position(|field| field == "frametime_ms")
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Escolha um CSV exportado pelo Benchmark do Pulso para Windows.",
+                )
+            })?;
+        let mut samples = 0;
+        let mut total_ms = 0.0;
+        for row in csv.records() {
+            let row = row?;
+            let interval = row
+                .get(column)
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "O CSV contém um tempo de frame inválido.",
+                    )
+                })?;
+            samples += 1;
+            total_ms += interval;
+            if samples > MAX_CHAIN_SAMPLES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "O CSV ultrapassa o limite de frames do Benchmark.",
+                ));
+            }
+        }
+        if samples < 2 || !total_ms.is_finite() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "O CSV não contém frames suficientes para comparar.",
+            ));
+        }
+        Ok(Self {
+            average_fps: 1000.0 * samples as f64 / total_ms,
+            samples,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,8 +233,18 @@ mod tests {
             .unwrap()
             .path();
         let data = fs::read_to_string(file).unwrap();
+        let imported = ComparisonRun::read(data.as_bytes()).unwrap();
+        assert_eq!(imported.samples, summary.samples);
+        assert_eq!(imported.average_fps, summary.average_fps);
         assert_eq!(data.lines().count(), 4);
         assert!(data.contains("frametime_ms"));
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn comparison_rejects_other_csv_formats_and_invalid_frame_times() {
+        for csv in ["fps,frametime\n60,16\n", "frametime_ms\n16\nNaN\n"] {
+            assert!(ComparisonRun::read(csv.as_bytes()).is_err());
+        }
     }
 }

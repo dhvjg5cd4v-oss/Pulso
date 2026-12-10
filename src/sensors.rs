@@ -1,13 +1,17 @@
 use std::mem::{size_of, size_of_val, zeroed};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FILETIME};
+use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{
     GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
-use windows_sys::Win32::System::Threading::GetSystemTimes;
+use windows_sys::Win32::System::Threading::{
+    GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+};
 use windows_sys::w;
 
 const GIB: f64 = 1_073_741_824.0;
@@ -42,6 +46,43 @@ pub fn installed_ram_gib() -> Option<f64> {
     let mut kib = 0;
     (unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } != 0 && kib > 0)
         .then(|| kib as f64 / 1_048_576.0)
+}
+
+pub struct ProcessMemory {
+    process: OwnedHandle,
+    last_refresh: Option<Instant>,
+    ram_gib: Option<f64>,
+}
+
+impl ProcessMemory {
+    pub fn open(pid: u32) -> Option<Self> {
+        let process =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        Some(Self {
+            process: unsafe { OwnedHandle::from_raw_handle(process) },
+            last_refresh: None,
+            ram_gib: None,
+        })
+    }
+
+    pub fn ram_gib(&mut self, now: Instant) -> Option<f64> {
+        if self
+            .last_refresh
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1))
+        {
+            let mut counters = PROCESS_MEMORY_COUNTERS::default();
+            counters.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            let read = unsafe {
+                K32GetProcessMemoryInfo(self.process.as_raw_handle(), &mut counters, counters.cb)
+            };
+            self.ram_gib = (read != 0).then(|| counters.WorkingSetSize as f64 / GIB);
+            self.last_refresh = Some(now);
+        }
+        self.ram_gib
+    }
 }
 
 #[derive(Default)]
@@ -270,6 +311,12 @@ pub fn parse_hardware(line: &str) -> Option<HardwareSensors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_resident_memory_from_a_windows_process() {
+        let mut memory = ProcessMemory::open(std::process::id()).unwrap();
+        assert!(memory.ram_gib(Instant::now()).is_some_and(|ram| ram > 0.0));
+    }
 
     #[test]
     fn thermal_limits_belong_to_the_selected_adapter_and_sensor() {
