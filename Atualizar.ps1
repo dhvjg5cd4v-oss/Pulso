@@ -89,7 +89,7 @@ try {
     }
     $digest = $Matches[1]
     $elevate = $installed -and $env:OS -eq 'Windows_NT' -and
-        -not ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole('Administrator')
+        -not ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $stageParent = if ($elevate) { [IO.Path]::GetTempPath() } else { $root }
     $stage = Join-Path $stageParent ('.pulso-update-' + [guid]::NewGuid().ToString('N'))
     $incoming = Join-Path $stage 'incoming'

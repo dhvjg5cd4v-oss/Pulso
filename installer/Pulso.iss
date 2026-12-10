@@ -44,7 +44,7 @@ Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; Flags: un
 Name: "elevatedstartup"; Description: "Iniciar o Pulso como administrador ao entrar no Windows"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "\Preparar.cmd,\Preparar.ps1,\Demonstracao.cmd,\codigo-fonte,\codigo-fonte\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "\Preparar.cmd,\Preparar.ps1,\Demonstracao.cmd,\codigo-fonte\*"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{autoprograms}\Pulso"; Filename: "{app}\Pulso.exe"; WorkingDir: "{app}"
@@ -92,12 +92,16 @@ end;
 
 function IsPulsoTask(Task: Variant): Boolean;
 var
-  Actions: Variant;
+  Definition, Actions, Registration, Action: Variant;
 begin
-  Actions := Task.Definition.Actions;
-  Result := (Task.Definition.RegistrationInfo.Source = StartupTaskSource) and
-    (Actions.Count = 1) and
-    (CompareText(Actions.Item(1).Path, ExpandConstant('{app}\Pulso.exe')) = 0);
+  Definition := Task.Definition;
+  Actions := Definition.Actions;
+  Registration := Definition.RegistrationInfo;
+  Result := False;
+  if (Registration.Source <> StartupTaskSource) or (Actions.Count <> 1) then
+    Exit;
+  Action := Actions.Item(1);
+  Result := CompareText(Action.Path, ExpandConstant('{app}\Pulso.exe')) = 0;
 end;
 
 procedure RemoveRunEntry(Directory: String);
@@ -119,33 +123,43 @@ end;
 
 procedure RegisterStartupTask;
 var
-  Scheduler, Folder, Task, Definition, Trigger, Action: Variant;
-  Account, PreviousDirectory: String;
+  Scheduler, Folder, Task, Definition, Registration, Principal, Settings, Triggers, Trigger, Actions, Action: Variant;
+  Account, Domain, PreviousDirectory: String;
 begin
+  Log('Configurando a tarefa de início automático do Pulso.');
   Folder := StartupFolder(Scheduler);
   if ReadStartupTask(Folder, Task) then begin
     if not IsPulsoTask(Task) then
       RaiseException('Já existe uma tarefa com o mesmo nome que pertence a outra instalação.');
     Task.Enabled := True;
   end else begin
-    Account := Scheduler.ConnectedDomain + '\' + Scheduler.ConnectedUser;
+    Domain := Scheduler.ConnectedDomain;
+    Account := Scheduler.ConnectedUser;
+    if Domain <> '' then
+      Account := Domain + '\' + Account;
     Definition := Scheduler.NewTask(0);
-    Definition.RegistrationInfo.Source := StartupTaskSource;
-    Definition.RegistrationInfo.Description := 'Abre o Pulso na bandeja no login da conta configurada.';
-    Definition.Principal.UserId := Account;
-    Definition.Principal.LogonType := 3; { TASK_LOGON_INTERACTIVE_TOKEN }
-    Definition.Principal.RunLevel := 1; { TASK_RUNLEVEL_HIGHEST }
-    Definition.Settings.DisallowStartIfOnBatteries := False;
-    Definition.Settings.StopIfGoingOnBatteries := False;
-    Definition.Settings.ExecutionTimeLimit := 'PT0S';
-    Trigger := Definition.Triggers.Create(9); { TASK_TRIGGER_LOGON }
+    Registration := Definition.RegistrationInfo;
+    Registration.Source := StartupTaskSource;
+    Registration.Description := 'Abre o Pulso na bandeja no login da conta configurada.';
+    Principal := Definition.Principal;
+    Principal.UserId := Account;
+    Principal.LogonType := 3; { TASK_LOGON_INTERACTIVE_TOKEN }
+    Principal.RunLevel := 1; { TASK_RUNLEVEL_HIGHEST }
+    Settings := Definition.Settings;
+    Settings.DisallowStartIfOnBatteries := False;
+    Settings.StopIfGoingOnBatteries := False;
+    Settings.ExecutionTimeLimit := 'PT0S';
+    Triggers := Definition.Triggers;
+    Trigger := Triggers.Create(9); { TASK_TRIGGER_LOGON }
     Trigger.UserId := Account;
-    Action := Definition.Actions.Create(0); { TASK_ACTION_EXEC }
+    Actions := Definition.Actions;
+    Action := Actions.Create(0); { TASK_ACTION_EXEC }
     Action.Path := ExpandConstant('{app}\Pulso.exe');
     Action.Arguments := '--tray';
     Action.WorkingDirectory := ExpandConstant('{app}');
     Task := Folder.RegisterTaskDefinition(StartupTaskName, Definition, 2, Account, '', 3, '');
   end;
+  Log('Tarefa de início automático do Pulso registrada.');
   if not RegWriteStringValue(HKLM64, InstallKey, 'StartupTask', ExpandConstant('{app}\Pulso.exe')) then
     RaiseException('Não foi possível registrar o estado da tarefa.');
   RemoveRunEntry(ExpandConstant('{app}'));
@@ -178,6 +192,7 @@ begin
     else if not WizardSilent then
       RemoveStartupTask;
   except
+    Log('Falha ao configurar a tarefa do Pulso. ' + GetExceptionMessage);
     SuppressibleMsgBox('Não foi possível configurar o início automático do Pulso. ' +
       GetExceptionMessage, mbError, MB_OK, IDOK);
   end;
@@ -189,6 +204,7 @@ begin
     try
       RemoveStartupTask;
     except
+      Log('Falha ao remover a tarefa do Pulso. ' + GetExceptionMessage);
       SuppressibleMsgBox('Não foi possível remover a tarefa do Pulso. ' +
         GetExceptionMessage, mbError, MB_OK, IDOK);
     end;

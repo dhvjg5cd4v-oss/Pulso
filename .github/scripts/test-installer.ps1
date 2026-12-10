@@ -6,10 +6,12 @@ $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-')
 $registry = 'HKLM:\Software\Pulso'
 $taskName = 'Pulso - Iniciar como administrador'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$setupLog = Join-Path $env:RUNNER_TEMP 'pulso-installer-test.log'
 $sentinel = Join-Path $directory 'dependencias\preservar.txt'
 
 function Install([string[]]$extra = @()) {
-    $process = Start-Process -FilePath $setup.FullName -ArgumentList ($arguments + $extra) -PassThru -Wait
+    $logging = '/LOG="' + $setupLog + '"'
+    $process = Start-Process -FilePath $setup.FullName -ArgumentList ($arguments + $extra + $logging) -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "A instalação falhou com código $($process.ExitCode)." }
 }
 
@@ -71,7 +73,7 @@ $ErrorActionPreference = 'Stop'
     New-Item -ItemType Directory -Path (Split-Path $sentinel) -Force | Out-Null
     Set-Content -LiteralPath $sentinel -Value 'manter' -NoNewline
     Set-Content -LiteralPath (Join-Path $directory 'Demonstracao.cmd') -Value 'arquivo legado'
-    New-Item -Path $runKey -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey | Out-Null }
     Set-ItemProperty -LiteralPath $runKey -Name Pulso -Value ('"' + $installed.FullName + '" --tray')
     Install @('/TASKS=elevatedstartup')
     $task = [xml](Export-ScheduledTask -TaskName $taskName -TaskPath '\')
@@ -108,6 +110,9 @@ $ErrorActionPreference = 'Stop'
         (Get-ItemPropertyValue -LiteralPath $registry -Name StartupTask -ErrorAction SilentlyContinue)) {
         throw 'A desinstalação deixou a tarefa de início automático registrada.'
     }
+} catch {
+    if (Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog -Tail 80 }
+    throw
 } finally {
     Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
     Remove-ItemProperty -LiteralPath $runKey -Name Pulso -ErrorAction SilentlyContinue
