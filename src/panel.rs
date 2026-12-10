@@ -19,7 +19,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
+use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_ENDELLIPSIS, SS_NOPREFIX};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Controls::{
     DRAWITEMSTRUCT, EM_SETLIMITTEXT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT,
@@ -27,7 +27,7 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN,
+    EnableWindow, GetFocus, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -105,6 +105,10 @@ pub const OPACITY_INPUT: usize = 136;
 const STATUS: usize = 201;
 const DETAIL: usize = 202;
 const CPU_DETAIL: usize = 203;
+const SIZE_LABEL: usize = 215;
+const OPACITY_LABEL: usize = 216;
+const SIZE_ROW: i32 = 268;
+const OPACITY_ROW: i32 = 303;
 const TRAY_EVENT: u32 = WM_APP + 2;
 const WIDTH: i32 = 664;
 const HEIGHT: i32 = 416;
@@ -203,11 +207,19 @@ impl Item {
     }
 
     fn is_button(self) -> bool {
-        self.font == 4 && !self.is_edit()
+        self.font == 4 && self.percentage_row().is_none()
     }
 
     fn is_edit(self) -> bool {
         matches!(self.id, SIZE_INPUT | OPACITY_INPUT)
+    }
+
+    fn percentage_row(self) -> Option<i32> {
+        match self.id {
+            SIZE_LABEL | SIZE_INPUT => Some(SIZE_ROW),
+            OPACITY_LABEL | OPACITY_INPUT => Some(OPACITY_ROW),
+            _ => None,
+        }
     }
 
     fn in_sidebar(self) -> bool {
@@ -272,10 +284,20 @@ const APPEARANCE_ITEMS: &[Item] = &[
     Item::new(PICK_THEME, "", (192, 163, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(PICK_COLOR, "", (192, 198, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(PICK_FONT, "", (192, 233, ACTION_WIDTH, COMPACT_HEIGHT), 4),
-    Item::new(0, "Tamanho 50–150%", (192, 273, 153, 23), 1),
-    Item::new(SIZE_INPUT, "", (348, 269, 53, 26), 4),
-    Item::new(0, "Opacidade 50–100%", (192, 308, 153, 23), 1),
-    Item::new(OPACITY_INPUT, "", (348, 304, 53, 26), 4),
+    Item::new(
+        SIZE_LABEL,
+        "Tamanho 50–150%",
+        (202, SIZE_ROW + 6, 127, 20),
+        4,
+    ),
+    Item::new(SIZE_INPUT, "", (341, SIZE_ROW + 8, 33, 17), 4),
+    Item::new(
+        OPACITY_LABEL,
+        "Opacidade 50–100%",
+        (202, OPACITY_ROW + 6, 127, 20),
+        4,
+    ),
+    Item::new(OPACITY_INPUT, "", (341, OPACITY_ROW + 8, 33, 17), 4),
     Item::new(LOW, "", (192, 342, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(
         0,
@@ -551,6 +573,56 @@ mod layout_tests {
     }
 
     #[test]
+    fn switch_thumb_has_contrast_even_with_white_accent() {
+        fn luminance(color: COLORREF) -> f64 {
+            let channel = |shift| {
+                let value = f64::from((color >> shift) & 255u32) / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(0) + 0.7152 * channel(8) + 0.0722 * channel(16)
+        }
+        for (name, accent) in COLORS {
+            for step in 0..=10 {
+                let track = switch_track_color(accent, f32::from(step as u8) / 10.0);
+                assert!(
+                    (luminance(WHITE) + 0.05) / (luminance(track) + 0.05) >= 3.0,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn percentage_rows_align_with_the_appearance_controls_at_each_size() {
+        for (width, height, dpi) in [
+            (664, 416, 96),
+            (1820, 970, 96),
+            (1440, 860, 144),
+            (1024, 550, 192),
+        ] {
+            let layout = PanelLayout::fit(width, height, dpi);
+            let standard = layout.item(APPEARANCE_ITEMS[1], Some(Page::Appearance));
+            for top in [SIZE_ROW, OPACITY_ROW] {
+                let row = layout.percentage_row(top);
+                assert_eq!(
+                    (row.container.left, row.container.right),
+                    (standard.left, standard.right)
+                );
+                assert!(row.label.right < row.field.left);
+                assert!(row.field.left < row.input.left && row.input.right < row.field.right);
+                assert!(row.field.top < row.input.top && row.input.bottom < row.field.bottom);
+                assert!(
+                    row.container.top < row.field.top && row.field.bottom < row.container.bottom
+                );
+            }
+        }
+    }
+
+    #[test]
     fn resizable_content_grows_and_stays_inside_the_client() {
         let cases = [
             (664, 416, 96),
@@ -624,6 +696,13 @@ mod layout_tests {
             let font = panel_font(dpi, size, weight);
             assert!(!font.is_null());
             let previous = unsafe { SelectObject(dc, font) };
+            for &item in APPEARANCE_ITEMS
+                .iter()
+                .filter(|item| matches!(item.id, SIZE_LABEL | OPACITY_LABEL))
+            {
+                let rect = smaller.item(item, Some(Page::Appearance));
+                assert_width(dc, item.text, rect.right - rect.left, dpi);
+            }
             for layout in [smaller, expanded] {
                 for (offset, label) in [(1, "Ocultar"), (2, "Subir"), (3, "Descer"), (1, "Mostrar")]
                 {
@@ -994,6 +1073,13 @@ struct PanelLayout {
     content_height: i32,
 }
 
+struct PercentageRow {
+    container: RECT,
+    field: RECT,
+    label: RECT,
+    input: RECT,
+}
+
 impl PanelLayout {
     fn fit(width: i32, height: i32, window_dpi: u32) -> Self {
         // A constrained work area (such as a laptop at high scaling) still fits
@@ -1043,6 +1129,11 @@ impl PanelLayout {
             );
         }
 
+        if let Some(y) = item.percentage_row() {
+            let row = self.percentage_row(y);
+            return if item.is_edit() { row.input } else { row.label };
+        }
+
         let (mut x, y, mut width, height) = self.content(item.bounds);
         if item.metric_row().is_some() {
             let (left, _, body_width, _) = self.content((METRIC_LEFT, 0, METRIC_CONTENT_WIDTH, 0));
@@ -1069,6 +1160,40 @@ impl PanelLayout {
 
     fn content_pixels(self, bounds: (i32, i32, i32, i32)) -> RECT {
         pixels(self.content(bounds), self.dpi)
+    }
+
+    fn percentage_row(self, y: i32) -> PercentageRow {
+        let (x, y, width, height) = self.content((ACTION_LEFT, y, ACTION_WIDTH, COMPACT_HEIGHT));
+        let s = |value| scale(value, self.dpi);
+        let container = pixels((x, y, width.min(ACTION_WIDTH + 80), height), self.dpi);
+        let right = container.right - s(7);
+        let field_height = s(23);
+        let center = (container.top + container.bottom) / 2;
+        let top = center - field_height / 2;
+        let field = RECT {
+            left: right - s(58),
+            top,
+            right,
+            bottom: top + field_height,
+        };
+        let input_height = s(19);
+        let input_top = center - input_height / 2;
+        PercentageRow {
+            container,
+            field,
+            label: RECT {
+                left: container.left + s(BUTTON_PADDING),
+                right: field.left - s(6),
+                top: container.top + s(4),
+                bottom: container.bottom - s(4),
+            },
+            input: RECT {
+                left: field.left + s(4),
+                right: field.right - s(20),
+                top: input_top,
+                bottom: input_top + input_height,
+            },
+        }
     }
 }
 
@@ -1107,6 +1232,11 @@ fn switch_label(id: usize) -> Option<&'static str> {
     }
 }
 
+fn switch_track_color(accent: COLORREF, position: f32) -> COLORREF {
+    let enabled = mix(SIDEBAR, accent, 43);
+    mix(rgb(65, 77, 92), enabled, (position * 100.0).round() as u32)
+}
+
 struct State {
     taskbar_created: u32,
     icon: HICON,
@@ -1136,6 +1266,7 @@ struct State {
     background: HBRUSH,
     card: HBRUSH,
     sidebar: HBRUSH,
+    button: HBRUSH,
     controls: RefCell<Vec<(HWND, Item, Option<Page>)>>,
     switches: RefCell<BTreeMap<usize, SwitchMotion>>,
     fonts: RefCell<[HFONT; 5]>,
@@ -1353,6 +1484,8 @@ impl State {
 
     fn background_for(&self, item: Option<Item>) -> HBRUSH {
         match item {
+            Some(item) if item.is_edit() => self.sidebar,
+            Some(item) if item.percentage_row().is_some() => self.button,
             Some(item) if item.in_sidebar() => self.sidebar,
             Some(item)
                 if self
@@ -1393,6 +1526,9 @@ impl Drop for State {
             }
             if !self.sidebar.is_null() {
                 DeleteObject(self.sidebar);
+            }
+            if !self.button.is_null() {
+                DeleteObject(self.button);
             }
         }
     }
@@ -1532,6 +1668,7 @@ impl Panel {
                 background: CreateSolidBrush(BACK),
                 card: CreateSolidBrush(CARD),
                 sidebar: CreateSolidBrush(SIDEBAR),
+                button: CreateSolidBrush(BUTTON),
                 controls: RefCell::new(Vec::new()),
                 switches: RefCell::new(BTreeMap::new()),
                 fonts: RefCell::new([null_mut(); 5]),
@@ -1594,7 +1731,9 @@ impl Panel {
                 let label = !item.is_button() && !item.is_edit();
                 let visible =
                     panel.state.has_item(item) && owner.is_none_or(|page| page == Page::Overview);
-                let label_style = if matches!(
+                let label_style = if item.percentage_row().is_some() {
+                    SS_CENTERIMAGE | SS_NOPREFIX | SS_ENDELLIPSIS
+                } else if matches!(
                     item.id,
                     DETAIL | SHORTCUT_HINT | BENCHMARK_DETAIL | BENCHMARK_SUMMARY
                 ) {
@@ -1605,7 +1744,7 @@ impl Panel {
                 let style = WS_CHILD
                     | if visible { WS_VISIBLE } else { 0 }
                     | if item.is_edit() {
-                        WS_TABSTOP | WS_BORDER | (ES_NUMBER | ES_CENTER | ES_AUTOHSCROLL) as u32
+                        WS_TABSTOP | (ES_NUMBER | ES_CENTER | ES_AUTOHSCROLL) as u32
                     } else if label {
                         label_style
                     } else {
@@ -2251,6 +2390,9 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     );
                 }
                 drop(shapes);
+                if page == Page::Appearance {
+                    draw_percentage_rows(window, dc, state, layout);
+                }
                 draw_brand(dc, state, dpi);
                 EndPaint(window, &paint);
                 0
@@ -2269,6 +2411,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     SIDEBAR
                 } else if background == state.card {
                     CARD
+                } else if background == state.button {
+                    BUTTON
                 } else {
                     BACK
                 };
@@ -2351,6 +2495,55 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 0
             }
             _ => DefWindowProcW(window, msg, w, l),
+        }
+    }
+}
+
+fn draw_percentage_rows(window: HWND, dc: HDC, state: &State, layout: PanelLayout) {
+    let s = |value| scale(value, layout.dpi);
+    let rows = [
+        (SIZE_INPUT, layout.percentage_row(SIZE_ROW)),
+        (OPACITY_INPUT, layout.percentage_row(OPACITY_ROW)),
+    ];
+    {
+        let shapes = Paint::new(dc);
+        for (id, row) in &rows {
+            let focused = unsafe { GetFocus() == GetDlgItem(window, *id as i32) };
+            let edge = if focused {
+                state.appearance.get().accent()
+            } else {
+                BORDER
+            };
+            shapes.rounded(
+                row.container,
+                s(BUTTON_RADIUS),
+                BUTTON,
+                Some((BORDER, s(1))),
+            );
+            shapes.rounded(row.field, s(5), SIDEBAR, Some((edge, s(1))));
+        }
+    }
+    unsafe {
+        let font = state.fonts.borrow()[4];
+        let previous = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, PANEL_TEXT);
+        for (_, row) in rows {
+            let mut unit = RECT {
+                left: row.input.right,
+                right: row.field.right - s(4),
+                ..row.field
+            };
+            DrawTextW(
+                dc,
+                wide("%").as_ptr(),
+                1,
+                &mut unit,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+        if !previous.is_null() {
+            SelectObject(dc, previous);
         }
     }
 }
@@ -2491,7 +2684,17 @@ unsafe extern "system" fn control_proc(
                     return 0;
                 }
                 WM_CHAR if w == usize::from(VK_RETURN) => return 0,
-                WM_KILLFOCUS => commit_percentage(window, id, state),
+                WM_SETFOCUS | WM_KILLFOCUS => {
+                    let row = state.layout.get().percentage_row(if id == SIZE_INPUT {
+                        SIZE_ROW
+                    } else {
+                        OPACITY_ROW
+                    });
+                    InvalidateRect(GetParent(window), &row.field, 0);
+                    if message == WM_KILLFOCUS {
+                        commit_percentage(window, id, state);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2685,7 +2888,8 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
                 rect.left + (rect.right - rect.left - width) / 2
             };
             let top = rect.top + (rect.bottom - rect.top - height) / 2;
-            let fill = mix(rgb(72, 85, 101), accent, (position * 100.0).round() as u32);
+            let fill = switch_track_color(accent, position);
+            let edge = mix(rgb(79, 94, 110), accent, (position * 48.0).round() as u32);
             shapes.rounded(
                 RECT {
                     left,
@@ -2695,7 +2899,7 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
                 },
                 height / 2,
                 fill,
-                None,
+                Some((edge, s(1))),
             );
             let inset = s(2);
             let diameter = height - 2 * inset;
