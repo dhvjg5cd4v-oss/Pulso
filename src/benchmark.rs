@@ -180,14 +180,15 @@ impl ComparisonRun {
                 ));
             }
         }
-        if samples < 2 || !total_ms.is_finite() {
+        let average_fps = 1000.0 * samples as f64 / total_ms;
+        if samples < 2 || !average_fps.is_finite() || average_fps <= 0.0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "O CSV não contém frames suficientes para comparar.",
             ));
         }
         Ok(Self {
-            average_fps: 1000.0 * samples as f64 / total_ms,
+            average_fps,
             samples,
         })
     }
