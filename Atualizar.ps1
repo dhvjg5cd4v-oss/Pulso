@@ -44,7 +44,12 @@ function Wait-ForUpdateConsent([string]$version, [Diagnostics.Process]$parent) {
 
 function Get-InstalledDirectory {
     if ($env:OS -ne 'Windows_NT') { return $null }
-    return Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Pulso' -Name InstallDir -ErrorAction SilentlyContinue
+    foreach ($key in 'HKLM:\Software\Pulso', 'HKCU:\Software\Pulso') {
+        $directory = Get-ItemPropertyValue -LiteralPath $key -Name InstallDir -ErrorAction SilentlyContinue
+        if ($directory -and [IO.Path]::GetFullPath($directory).TrimEnd('\') -eq [IO.Path]::GetFullPath($root).TrimEnd('\')) {
+            return $directory
+        }
+    }
 }
 
 try {
@@ -83,7 +88,10 @@ try {
         return
     }
     $digest = $Matches[1]
-    $stage = Join-Path $root ('.pulso-update-' + [guid]::NewGuid().ToString('N'))
+    $elevate = $installed -and $env:OS -eq 'Windows_NT' -and
+        -not ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole('Administrator')
+    $stageParent = if ($elevate) { [IO.Path]::GetTempPath() } else { $root }
+    $stage = Join-Path $stageParent ('.pulso-update-' + [guid]::NewGuid().ToString('N'))
     $incoming = Join-Path $stage 'incoming'
     $backup = Join-Path $stage 'backup'
     New-Item -ItemType Directory -Path $incoming, $backup | Out-Null
@@ -100,11 +108,21 @@ try {
 
     if ($installed) {
         if (-not (Wait-ForUpdateConsent $version $parent)) { return }
+        $protectedDownload = $null
         try {
             $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR="' + $root + '"'))
-            $process = Start-Process -FilePath $archive -ArgumentList $arguments -Wait -PassThru
+            $options = @{ FilePath = $archive; ArgumentList = $arguments; Wait = $true; PassThru = $true }
+            if ($elevate) {
+                $protectedDownload = [IO.File]::Open($archive, 'Open', 'Read', 'Read')
+                if ((Get-FileHash -InputStream $protectedDownload -Algorithm SHA256).Hash -ne $digest) {
+                    throw 'O instalador baixado foi alterado antes da atualização.'
+                }
+                $options.Verb = 'RunAs'
+            }
+            $process = Start-Process @options
             if ($process.ExitCode -ne 0) { throw "O instalador encerrou com código $($process.ExitCode)." }
         } finally {
+            if ($protectedDownload) { $protectedDownload.Dispose() }
             Start-Pulso
         }
         return

@@ -461,10 +461,12 @@ pub fn run() -> Result<(), String> {
     let hardware_library =
         root.join("dependencias/LibreHardwareMonitor/LibreHardwareMonitorLib.dll");
     let mut dependencies_missing = !demo && (!presentmon.is_file() || !hardware_library.is_file());
+    let prepare_available = root.join("Preparar.cmd").is_file();
     update_panel(
         &mut panel,
         demo,
         dependencies_missing,
+        prepare_available,
         None,
         false,
         false,
@@ -646,7 +648,11 @@ pub fn run() -> Result<(), String> {
                     }
                 }
                 panel::ACTION if event.wParam == panel::STARTUP => {
-                    if let Err(error) = startup::set_enabled(!startup::enabled()) {
+                    if startup::managed() {
+                        message(
+                            "O instalador configurou o Pulso no Agendador de Tarefas. Para retirar a tarefa, execute o instalador novamente e desmarque a opção de iniciar como administrador.",
+                        );
+                    } else if let Err(error) = startup::set_enabled(!startup::enabled()) {
                         message(&format!(
                             "Não foi possível alterar a inicialização. {error}"
                         ));
@@ -860,7 +866,11 @@ pub fn run() -> Result<(), String> {
                     enabled = true;
                     Some((target, true))
                 } else {
-                    message("Clique em Preparar no painel para instalar o PresentMon.");
+                    message(if prepare_available {
+                        "Clique em Preparar no painel para instalar o PresentMon."
+                    } else {
+                        "O PresentMon está ausente. Reinstale o Pulso para restaurar as dependências."
+                    });
                     None
                 }
             } else if benchmarks.started.is_none() {
@@ -1032,6 +1042,7 @@ pub fn run() -> Result<(), String> {
                     &mut panel,
                     demo,
                     dependencies_missing,
+                    prepare_available,
                     capture.as_ref(),
                     stopped,
                     league.active(),
@@ -1406,6 +1417,7 @@ fn update_panel(
     panel: &mut Panel,
     demo: bool,
     dependencies_missing: bool,
+    prepare_available: bool,
     capture: Option<&Capture>,
     stopped: bool,
     following_league: bool,
@@ -1418,7 +1430,7 @@ fn update_panel(
     let status = if demo {
         "Demonstração com dados simulados"
     } else if dependencies_missing {
-        "Preparação inicial"
+        "Dependências ausentes"
     } else if waiting_for_league {
         "Aguardando partida do LoL"
     } else if let Some(capture) = capture {
@@ -1427,7 +1439,11 @@ fn update_panel(
         "Aguardando seleção do jogo"
     };
     let detail = if dependencies_missing {
-        "Clique em Preparar para instalar as dependências."
+        if prepare_available {
+            "Clique em Preparar para instalar as dependências."
+        } else {
+            "Reinstale o Pulso para restaurar as dependências."
+        }
     } else if waiting_for_league && fixed_monitor {
         "Entre na partida para iniciar a captura."
     } else if waiting_for_league {
@@ -1452,7 +1468,7 @@ fn update_panel(
         detail,
         cpu_status(view, capture.is_some()),
         enabled,
-        dependencies_missing,
+        dependencies_missing && prepare_available,
     );
 }
 

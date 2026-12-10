@@ -12,6 +12,28 @@ use windows_sys::{
 const RUN_KEY: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const VALUE: *const u16 = w!("Pulso");
 
+pub fn managed() -> bool {
+    let mut path = [0u16; 512];
+    let mut size = (path.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"Software\Pulso"),
+            w!("StartupTask"),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            path.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS || size <= 2 {
+        return false;
+    }
+    let registered = String::from_utf16_lossy(&path[..size as usize / 2 - 1]);
+    std::env::current_exe()
+        .is_ok_and(|path| registered.eq_ignore_ascii_case(&path.to_string_lossy()))
+}
+
 pub fn enabled() -> bool {
     let mut size = 0;
     unsafe {

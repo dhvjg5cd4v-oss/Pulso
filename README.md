@@ -1,4 +1,4 @@
-# Pulso 0.20
+# Pulso 0.21
 
 Monitor de desempenho para jogos no Windows 10 e 11 e no Linux x86_64. O painel e a coleta de CPU e RAM são em Rust.
 
@@ -8,9 +8,9 @@ As instruções abaixo são da edição Windows.
 
 ## Instalar
 
-Execute o instalador `Pulso-*-Windows-x64-Setup.exe` da página de Releases. A instalação é por usuário, em `%LOCALAPPDATA%\Programs\Pulso`, com um atalho no menu Iniciar e a opção de criar outro na área de trabalho. Para remover o programa, procure **Pulso** em **Aplicativos instalados** nas configurações do Windows. As preferências ficam na conta do usuário.
+Execute o instalador `Pulso-*-Windows-x64-Setup.exe` da página de Releases e confirme a elevação do Windows. A pasta padrão é `C:\Program Files\Pulso`, com um atalho no menu Iniciar e a opção de criar outro na área de trabalho. Para migrar uma edição instalada anteriormente em `%LOCALAPPDATA%`, encerre o Pulso e execute o novo instalador. As preferências ficam na conta do usuário. Para remover o programa, procure **Pulso** em **Aplicativos instalados** nas configurações do Windows.
 
-O instalador e o ZIP portátil já incluem o PresentMon e a biblioteca do LibreHardwareMonitor. Para usar o ZIP, extraia a pasta inteira e abra `Pulso.exe`. As licenças e os links para os códigos-fonte dos componentes estão em [licencas/Fontes.md](licencas/Fontes.md).
+O instalador e o ZIP portátil já incluem o PresentMon e a biblioteca do LibreHardwareMonitor. Os atalhos de demonstração e preparação e a cópia do código-fonte ficam no ZIP portátil. Para usá-lo, extraia a pasta inteira e abra `Pulso.exe`. As licenças e os links para os códigos-fonte dos componentes estão em [licencas/Fontes.md](licencas/Fontes.md).
 
 ## Usar
 
@@ -54,7 +54,8 @@ Em **Benchmark → Comparar FrameGen**, selecione os CSVs de duas gravações da
 
 ## Sistema e atualizações
 
-- **Sistema → Iniciar no Windows** abre o Pulso recolhido na área de notificação ao entrar na conta atual. Se você mover o executável para outra pasta, desative e ative a opção novamente para atualizar o caminho.
+- No instalador, marque **Iniciar o Pulso como administrador ao entrar no Windows** para criar uma tarefa de login para a conta administradora usada na instalação. A tarefa abre o Pulso recolhido. Para removê-la, desmarque a opção ao executar novamente o instalador ou desinstale o Pulso.
+- **Sistema → Iniciar no Windows** configura o início recolhido com as permissões normais da conta. Quando o instalador já configurou uma tarefa, o botão indica **Iniciar no Windows · tarefa**.
 - O Pulso consulta novas versões ao iniciar e a cada seis horas enquanto estiver aberto. Se houver uma versão disponível, **Visão geral** mostra o número da versão e o botão **Atualizar Pulso**, e **Sistema** recebe um indicador. A consulta automática baixa somente as informações da versão.
 - Em **Sistema → Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. Os componentes incluídos recebem as versões do pacote, e as preferências são preservadas.
 - A consulta de versões e o download usam o GitHub público. Para migrar da edição portátil para a instalada, encerre a antiga e execute o instalador uma vez.

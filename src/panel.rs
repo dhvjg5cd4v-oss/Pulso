@@ -1612,7 +1612,9 @@ impl Panel {
     pub fn refresh_startup(&self) {
         self.update_text(
             STARTUP,
-            if startup::enabled() {
+            if startup::managed() {
+                "Iniciar no Windows · tarefa"
+            } else if startup::enabled() {
                 "Iniciar no Windows · sim"
             } else {
                 "Iniciar no Windows · não"

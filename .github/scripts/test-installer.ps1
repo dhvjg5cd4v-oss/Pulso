@@ -1,19 +1,30 @@
 $ErrorActionPreference = 'Stop'
 
 $setup = Get-Item -Path './dist/Pulso-*-Windows-x64-Setup.exe'
-$directory = Join-Path $env:RUNNER_TEMP ('pulso-test-' + [guid]::NewGuid().ToString('N'))
-$arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/DIR="' + $directory + '"'))
-$registry = 'HKCU:\Software\Pulso'
+$directory = Join-Path $env:ProgramFiles 'Pulso'
+$arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-')
+$registry = 'HKLM:\Software\Pulso'
+$taskName = 'Pulso - Iniciar como administrador'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $sentinel = Join-Path $directory 'dependencias\preservar.txt'
 
-function Install {
-    $process = Start-Process -FilePath $setup.FullName -ArgumentList $arguments -PassThru -Wait
+function Install([string[]]$extra = @()) {
+    $process = Start-Process -FilePath $setup.FullName -ArgumentList ($arguments + $extra) -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "A instalação falhou com código $($process.ExitCode)." }
 }
 
+if (Test-Path -LiteralPath $directory) { throw 'A instalação de teste exige uma pasta do Pulso nova.' }
 try {
     Install
     $installed = Get-Item -LiteralPath (Join-Path $directory 'Pulso.exe')
+    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+        throw 'A instalação padrão criou uma tarefa sem que a opção fosse selecionada.'
+    }
+    foreach ($unused in 'Preparar.cmd', 'Preparar.ps1', 'Demonstracao.cmd', 'codigo-fonte') {
+        if (Test-Path -LiteralPath (Join-Path $directory $unused)) {
+            throw "O instalador incluiu o arquivo desnecessário $unused."
+        }
+    }
     if ((Get-FileHash $installed.FullName).Hash -ne (Get-FileHash './target/release/pulso.exe').Hash) {
         throw 'O executável instalado difere do compilado.'
     }
@@ -31,7 +42,7 @@ try {
     if ((Get-ItemProperty -LiteralPath $registry -Name InstallDir).InstallDir -ne $directory) {
         throw 'O caminho da instalação não foi registrado.'
     }
-    $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonPrograms)
     $shortcut = Join-Path $programs 'Pulso.lnk'
     if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) {
         throw 'O atalho do menu Iniciar não foi criado.'
@@ -59,9 +70,28 @@ $ErrorActionPreference = 'Stop'
 
     New-Item -ItemType Directory -Path (Split-Path $sentinel) -Force | Out-Null
     Set-Content -LiteralPath $sentinel -Value 'manter' -NoNewline
+    Set-Content -LiteralPath (Join-Path $directory 'Demonstracao.cmd') -Value 'arquivo legado'
+    New-Item -Path $runKey -Force | Out-Null
+    Set-ItemProperty -LiteralPath $runKey -Name Pulso -Value ('"' + $installed.FullName + '" --tray')
+    Install @('/TASKS=elevatedstartup')
+    $task = [xml](Export-ScheduledTask -TaskName $taskName -TaskPath '\')
+    if ($task.Task.Principals.Principal.RunLevel -ne 'HighestAvailable' -or
+        $task.Task.Principals.Principal.LogonType -ne 'InteractiveToken' -or
+        -not $task.Task.Triggers.LogonTrigger.UserId -or
+        $task.Task.Actions.Exec.Command -ne $installed.FullName -or
+        $task.Task.Actions.Exec.Arguments -ne '--tray' -or
+        $task.Task.Actions.Exec.WorkingDirectory -ne $directory -or
+        (Get-ItemPropertyValue -LiteralPath $registry -Name StartupTask) -ne $installed.FullName -or
+        (Get-ItemPropertyValue -LiteralPath $runKey -Name Pulso -ErrorAction SilentlyContinue) -or
+        (Test-Path -LiteralPath (Join-Path $directory 'Demonstracao.cmd'))) {
+        throw 'A reinstalação não configurou corretamente a tarefa e a migração do início automático.'
+    }
     Install
     if ((Get-Content -LiteralPath $sentinel -Raw) -ne 'manter') {
         throw 'A reinstalação não preservou os arquivos existentes.'
+    }
+    if (-not (Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue)) {
+        throw 'A atualização silenciosa removeu a tarefa existente.'
     }
 
     $uninstaller = Get-ChildItem -LiteralPath $directory -Filter 'unins*.exe' -File | Select-Object -First 1
@@ -74,7 +104,13 @@ $ErrorActionPreference = 'Stop'
     if ((Get-Content -LiteralPath $sentinel -Raw) -ne 'manter') {
         throw 'A desinstalação removeu um arquivo alheio ao instalador.'
     }
+    if ((Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) -or
+        (Get-ItemPropertyValue -LiteralPath $registry -Name StartupTask -ErrorAction SilentlyContinue)) {
+        throw 'A desinstalação deixou a tarefa de início automático registrada.'
+    }
 } finally {
+    Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-ItemProperty -LiteralPath $runKey -Name Pulso -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $directory) {
         Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue
     }
