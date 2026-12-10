@@ -164,21 +164,6 @@ impl Metrics {
         true
     }
 
-    pub fn group_hardware(&mut self) -> bool {
-        // Keep the location of the first card in each group and the order within it.
-        let original = self.order;
-        self.order.sort_by_key(|metric| {
-            original
-                .iter()
-                .position(|&candidate| match metric.hardware_group() {
-                    Some(group) => candidate.hardware_group() == Some(group),
-                    None => candidate == *metric,
-                })
-                .expect("every metric is in the original order")
-        });
-        self.order != original
-    }
-
     pub fn encode(self) -> String {
         self.order
             .into_iter()
@@ -250,28 +235,14 @@ mod tests {
     }
 
     #[test]
-    fn upgrades_old_layouts_and_groups_hardware_without_changing_visibility() {
+    fn decodes_old_profiles_without_enabling_new_metrics() {
         let old = "fps,cpu,ram,gpu,cpu-temp,gpu-temp,vram,frame";
-        let mut metrics = Metrics::decode(old);
+        let metrics = Metrics::decode(old);
         assert_eq!(metrics.order[8], Metric::GpuHotspot);
         assert!(!metrics.shows(Metric::GpuHotspot));
-        metrics.toggle(Metric::GpuHotspot);
-        assert!(metrics.group_hardware());
-        assert_eq!(
-            metrics.visible().collect::<Vec<_>>(),
-            [
-                Metric::Fps,
-                Metric::Cpu,
-                Metric::Ram,
-                Metric::CpuTemperature,
-                Metric::Gpu,
-                Metric::GpuTemperature,
-                Metric::Vram,
-                Metric::GpuHotspot,
-                Metric::Frame
-            ]
-        );
-        assert!(!metrics.group_hardware());
+        assert_eq!(metrics.count(), 8);
+        assert_eq!(Metric::Ram.hardware_group(), Some(HardwareGroup::Cpu));
+        assert_eq!(Metric::Vram.hardware_group(), Some(HardwareGroup::Gpu));
         assert_eq!(Metrics::decode(&metrics.encode()), metrics);
     }
 }

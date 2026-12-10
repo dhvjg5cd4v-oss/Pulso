@@ -1,20 +1,20 @@
-use crate::appearance::{
-    Appearance, COLORS, FONTS, GROUP_PALETTES, HARDWARE_LAYOUT, LAYOUTS, OPACITIES, SCALES, THEMES,
-};
+use crate::appearance::{Appearance, COLORS, FONTS, GROUP_PALETTES, LAYOUTS, THEMES};
 use crate::benchmark::DURATION_OPTIONS;
 use crate::displays::{self, Display};
 use crate::hotkeys::ACTIONS;
 use crate::menu::Popup;
 use crate::metrics::{METRICS, Metrics};
-use crate::overlay::{BACK, CARD, WHITE, draw_preview, message, rgb, wide};
+use crate::overlay::{BACK, CARD, WHITE, message, rgb, wide};
 use crate::sensors::FanSensor;
 use crate::ui_paint::{GdiPlus, Paint, mix};
 use crate::window_picker;
 use crate::{preferences::CORNERS, startup};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io::Error;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -22,12 +22,12 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_NOPREFIX};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED,
-    ODT_MENU,
+    DRAWITEMSTRUCT, EM_SETLIMITTEXT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT,
+    ODS_SELECTED, ODT_MENU,
 };
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    EnableWindow, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -53,8 +53,6 @@ const SHORTCUT_HINT: usize = 204;
 const COLOR_BASE: usize = 5500;
 const FONT_BASE: usize = 310;
 const THEME_BASE: usize = 320;
-const SIZE_BASE: usize = 330;
-const OPACITY_BASE: usize = 340;
 pub const CORNER_BASE: usize = 350;
 const LOW: usize = 360;
 pub const STARTUP: usize = 361;
@@ -82,8 +80,6 @@ pub const PICK_NATIVE_RUN: usize = 148;
 pub const PICK_FRAMEGEN_RUN: usize = 149;
 const BACK_TO_BENCHMARK: usize = 150;
 const PROFILE_SCOPE: usize = 206;
-const LARGER_PREVIEW: usize = 140;
-const CLOSE_PREVIEW: usize = 141;
 const BENCHMARK_STATUS: usize = 207;
 const BENCHMARK_DETAIL: usize = 208;
 const BENCHMARK_SUMMARY: usize = 209;
@@ -94,7 +90,6 @@ const METRIC_LABEL: usize = 5100;
 const METRIC_PAGE_LABEL: usize = 5110;
 pub const METRIC_PREVIOUS: usize = 5111;
 pub const METRIC_NEXT: usize = 5112;
-const GROUP_METRICS: usize = 5113;
 const GRAPH_METRICS: usize = 5114;
 pub const THERMAL_LIMITS: usize = 146;
 const METRIC_BASE: usize = 5200;
@@ -105,9 +100,8 @@ const PICK_POSITION: usize = 131;
 const PICK_THEME: usize = 132;
 const PICK_COLOR: usize = 133;
 const PICK_FONT: usize = 134;
-const PICK_SIZE: usize = 135;
-const PICK_OPACITY: usize = 136;
-const PICK_GROUP_PALETTE: usize = 144;
+pub const SIZE_INPUT: usize = 135;
+pub const OPACITY_INPUT: usize = 136;
 const STATUS: usize = 201;
 const DETAIL: usize = 202;
 const CPU_DETAIL: usize = 203;
@@ -149,7 +143,6 @@ enum Page {
     #[default]
     Overview,
     Appearance,
-    Preview,
     Metrics,
     Benchmark,
     FrameGen,
@@ -173,7 +166,7 @@ impl Page {
     fn cards(self) -> &'static [(i32, i32, i32, i32)] {
         match self {
             Self::Overview => &[(174, 75, 466, 159), (174, 249, 466, 101)],
-            Self::Appearance | Self::Preview => &[(174, 75, 466, 315)],
+            Self::Appearance => &[(174, 75, 466, 330)],
             Self::Metrics => &[(174, 75, 466, 303)],
             Self::Benchmark => &[(174, 75, 466, 142), (174, 232, 466, 156)],
             Self::FrameGen => &[
@@ -210,7 +203,11 @@ impl Item {
     }
 
     fn is_button(self) -> bool {
-        self.font == 4
+        self.font == 4 && !self.is_edit()
+    }
+
+    fn is_edit(self) -> bool {
+        matches!(self.id, SIZE_INPUT | OPACITY_INPUT)
     }
 
     fn in_sidebar(self) -> bool {
@@ -264,13 +261,7 @@ const OVERVIEW_ITEMS: &[Item] = &[
 ];
 
 const APPEARANCE_ITEMS: &[Item] = &[
-    Item::new(0, "Aparência", (174, 18, 248, 42), 0),
-    Item::new(
-        PICK_GROUP_PALETTE,
-        "Cores CPU/GPU",
-        (432, 21, 208, BUTTON_HEIGHT),
-        4,
-    ),
+    Item::new(0, "Aparência", (174, 18, 466, 42), 0),
     Item::new(PICK_LAYOUT, "", (192, 93, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(
         PICK_POSITION,
@@ -281,29 +272,47 @@ const APPEARANCE_ITEMS: &[Item] = &[
     Item::new(PICK_THEME, "", (192, 163, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(PICK_COLOR, "", (192, 198, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(PICK_FONT, "", (192, 233, ACTION_WIDTH, COMPACT_HEIGHT), 4),
-    Item::new(PICK_SIZE, "", (192, 268, ACTION_WIDTH, COMPACT_HEIGHT), 4),
+    Item::new(0, "Tamanho 50–150%", (192, 273, 153, 23), 1),
+    Item::new(SIZE_INPUT, "", (348, 269, 53, 26), 4),
+    Item::new(0, "Opacidade 50–100%", (192, 308, 153, 23), 1),
+    Item::new(OPACITY_INPUT, "", (348, 304, 53, 26), 4),
+    Item::new(LOW, "", (192, 342, ACTION_WIDTH, COMPACT_HEIGHT), 4),
     Item::new(
-        PICK_OPACITY,
-        "",
-        (192, 303, ACTION_WIDTH, COMPACT_HEIGHT),
-        4,
+        0,
+        "PALETAS CPU / GPU",
+        (ACTION_RIGHT, 93, ACTION_WIDTH, 20),
+        3,
     ),
-    Item::new(LOW, "", (192, 338, ACTION_WIDTH, COMPACT_HEIGHT), 4),
-    Item::new(0, "PRÉVIA · DADOS SIMULADOS", (421, 93, 198, 20), 3),
     Item::new(
-        LARGER_PREVIEW,
-        "Ampliar prévia",
-        (ACTION_RIGHT, 279, ACTION_WIDTH, COMPACT_HEIGHT),
-        4,
+        PROFILE_SCOPE,
+        "Perfil padrão",
+        (ACTION_RIGHT, 341, ACTION_WIDTH, 20),
+        1,
     ),
-    Item::new(PROFILE_SCOPE, "Perfil padrão", (421, 318, 198, 20), 1),
     Item::new(
         RESTORE_PROFILE,
         "Usar padrão neste jogo",
-        (ACTION_RIGHT, 344, ACTION_WIDTH, COMPACT_HEIGHT),
+        (ACTION_RIGHT, 367, ACTION_WIDTH, COMPACT_HEIGHT),
         4,
     ),
 ];
+
+const PALETTE_ITEMS: [Item; GROUP_PALETTES.len()] = palette_items();
+
+const fn palette_items() -> [Item; GROUP_PALETTES.len()] {
+    let mut items = [Item::new(0, "", (0, 0, 0, 0), 4); GROUP_PALETTES.len()];
+    let mut index = 0;
+    while index < items.len() {
+        items[index] = Item::new(
+            GROUP_PALETTE_BASE + index,
+            GROUP_PALETTES[index].0,
+            (ACTION_RIGHT, 117 + index as i32 * 27, ACTION_WIDTH, 25),
+            4,
+        );
+        index += 1;
+    }
+    items
+}
 
 const METRIC_ROWS: [Item; 4 * METRICS_PER_PAGE] = metric_rows();
 
@@ -470,30 +479,12 @@ const SECTIONS: &[(Option<Page>, &[Item])] = &[
     (None, SHELL_ITEMS),
     (Some(Page::Overview), OVERVIEW_ITEMS),
     (Some(Page::Appearance), APPEARANCE_ITEMS),
-    (
-        Some(Page::Preview),
-        &[
-            Item::new(0, "Prévia do overlay", (174, 18, 284, 42), 0),
-            Item::new(
-                CLOSE_PREVIEW,
-                "Voltar aos ajustes",
-                (464, 23, 176, BUTTON_HEIGHT),
-                4,
-            ),
-            Item::new(0, "DADOS SIMULADOS", (192, 92, 427, 20), 3),
-        ],
-    ),
+    (Some(Page::Appearance), &PALETTE_ITEMS),
     (
         Some(Page::Metrics),
         &[
             Item::new(0, "Métricas", (174, 18, 156, 42), 0),
-            Item::new(GRAPH_METRICS, "", (338, 21, 125, BUTTON_HEIGHT), 4),
-            Item::new(
-                GROUP_METRICS,
-                "Agrupar CPU e GPU",
-                (471, 21, 169, BUTTON_HEIGHT),
-                4,
-            ),
+            Item::new(GRAPH_METRICS, "", (471, 21, 169, BUTTON_HEIGHT), 4),
             Item::new(
                 METRIC_PREVIOUS,
                 "Anterior",
@@ -544,6 +535,19 @@ mod layout_tests {
         assert!(apply_appearance_choice(&mut appearance, FONT_BASE + 1));
         assert_eq!(appearance.font, 1);
         assert_eq!(appearance.color, COLORS.len() - 1);
+    }
+
+    #[test]
+    fn switch_animation_starts_at_the_previous_position_and_settles() {
+        let start = Instant::now();
+        let motion = SwitchMotion {
+            enabled: true,
+            from: 0.0,
+            started: start,
+        };
+        assert_eq!(motion.position(start), 0.0);
+        assert!((0.0..1.0).contains(&motion.position(start + SWITCH_DURATION / 2)));
+        assert_eq!(motion.position(start + SWITCH_DURATION), 1.0);
     }
 
     #[test]
@@ -646,8 +650,8 @@ mod layout_tests {
                 "Cooler · sensor ausente",
                 "Monitor · jogo em foco",
                 "Monitor · tela ausente",
-                "Faixa horizontal",
-                "Colunas CPU e GPU",
+                "Coluna horizontal",
+                "Coluna vertical",
             ]) {
                 assert_width(
                     dc,
@@ -656,24 +660,6 @@ mod layout_tests {
                     dpi,
                 );
             }
-            assert_width(
-                dc,
-                "Cores CPU/GPU",
-                scale(208 - BUTTON_PADDING - 52, dpi),
-                dpi,
-            );
-            assert_width(
-                dc,
-                "Gráficos · não",
-                scale(125 - 2 * BUTTON_PADDING, dpi),
-                dpi,
-            );
-            assert_width(
-                dc,
-                "Agrupar CPU e GPU",
-                scale(169 - 2 * BUTTON_PADDING, dpi),
-                dpi,
-            );
             unsafe {
                 SelectObject(dc, previous);
                 DeleteObject(font);
@@ -741,6 +727,7 @@ mod layout_tests {
         check_composited_page_switches(&panel);
         check_metric_toggle_paints_immediately(&panel);
         check_second_metric_page(&panel);
+        check_appearance_controls(&panel);
         check_update_notice(&panel);
         unsafe {
             SendMessageW(window, WM_COMMAND, NAV_BENCHMARK, 0);
@@ -762,6 +749,39 @@ mod layout_tests {
             assert_eq!(unsafe { IsWindowVisible(window) }, 0);
             restore(window, &panel.state);
             assert_ne!(unsafe { IsZoomed(window) }, 0);
+        }
+    }
+
+    fn check_appearance_controls(panel: &Panel) {
+        let window = panel.window;
+        unsafe {
+            SendMessageW(window, WM_COMMAND, NAV_APPEARANCE, 0);
+            for (id, text, value) in [(SIZE_INPUT, "149", 149), (OPACITY_INPUT, "20", 50)] {
+                let control = GetDlgItem(window, id as i32);
+                assert_ne!(IsWindowVisible(control), 0);
+                SetWindowTextW(control, wide(text).as_ptr());
+                SendMessageW(control, WM_KEYDOWN, usize::from(VK_RETURN), 0);
+                let mut event = MSG::default();
+                assert_ne!(
+                    PeekMessageW(&mut event, window, ACTION, ACTION, PM_REMOVE),
+                    0
+                );
+                assert_eq!((event.wParam, event.lParam), (id, value));
+                let mut appearance = panel.state.appearance.get();
+                assert!(set_percentage(&mut appearance, id, value));
+                panel.set_appearance(appearance);
+            }
+            let choice = GROUP_PALETTE_BASE + GROUP_PALETTES.len() - 1;
+            SendMessageW(GetDlgItem(window, choice as i32), BM_CLICK, 0, 0);
+            let mut event = MSG::default();
+            assert_ne!(
+                PeekMessageW(&mut event, window, ACTION, ACTION, PM_REMOVE),
+                0
+            );
+            assert_eq!(event.wParam, choice);
+            let mut appearance = panel.state.appearance.get();
+            assert!(apply_appearance_choice(&mut appearance, choice));
+            assert_eq!(appearance.group_palette, GROUP_PALETTES.len() - 1);
         }
     }
 
@@ -1040,7 +1060,7 @@ impl PanelLayout {
         } else if item.is_button() {
             let right = x + width;
             width = width.min(item.bounds.2 + 80);
-            if matches!(item.id, CLOSE_PREVIEW | QUIT) {
+            if item.id == QUIT {
                 x = right - width;
             }
         }
@@ -1049,6 +1069,41 @@ impl PanelLayout {
 
     fn content_pixels(self, bounds: (i32, i32, i32, i32)) -> RECT {
         pixels(self.content(bounds), self.dpi)
+    }
+}
+
+const SWITCH_TIMER: usize = 2;
+const SWITCH_DURATION: Duration = Duration::from_millis(160);
+
+#[derive(Clone, Copy)]
+struct SwitchMotion {
+    enabled: bool,
+    from: f32,
+    started: Instant,
+}
+
+impl SwitchMotion {
+    fn target(self) -> f32 {
+        f32::from(u8::from(self.enabled))
+    }
+
+    fn position(self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.started).as_secs_f32()
+            / SWITCH_DURATION.as_secs_f32())
+        .min(1.0);
+        self.from + (self.target() - self.from) * (1.0 - (1.0 - t).powi(3))
+    }
+}
+
+fn switch_label(id: usize) -> Option<&'static str> {
+    match id {
+        TOGGLE => Some("Mostrar overlay"),
+        STARTUP => Some("Iniciar no Windows"),
+        AUTO_CAPTURE => Some("Captura automática"),
+        START_MINIMIZED => Some("Abrir recolhido"),
+        GRAPH_METRICS => Some("Gráficos"),
+        LOW => Some("1% low"),
+        _ => None,
     }
 }
 
@@ -1061,6 +1116,7 @@ struct State {
     hovered: Cell<HWND>,
     _graphics: Option<GdiPlus>,
     tray: Cell<bool>,
+    startup_managed: Cell<bool>,
     appearance: Cell<Appearance>,
     corner: Cell<usize>,
     per_game: Cell<bool>,
@@ -1081,10 +1137,62 @@ struct State {
     card: HBRUSH,
     sidebar: HBRUSH,
     controls: RefCell<Vec<(HWND, Item, Option<Page>)>>,
+    switches: RefCell<BTreeMap<usize, SwitchMotion>>,
     fonts: RefCell<[HFONT; 5]>,
 }
 
 impl State {
+    fn set_switch(&self, window: HWND, id: usize, enabled: bool) {
+        let now = Instant::now();
+        let control = unsafe { GetDlgItem(window, id as i32) };
+        let target = f32::from(u8::from(enabled));
+        let animate = unsafe { IsWindowVisible(control) != 0 };
+        let mut switches = self.switches.borrow_mut();
+        let previous = switches.get(&id).copied();
+        if previous.is_some_and(|motion| motion.enabled == enabled) {
+            return;
+        }
+        let from = if animate {
+            previous.map_or(target, |motion| motion.position(now))
+        } else {
+            target
+        };
+        switches.insert(
+            id,
+            SwitchMotion {
+                enabled,
+                from,
+                started: now,
+            },
+        );
+        drop(switches);
+        unsafe {
+            InvalidateRect(control, null(), 0);
+            if from != target {
+                SetTimer(window, SWITCH_TIMER, 16, None);
+            }
+        }
+    }
+
+    fn tick_switches(&self, window: HWND) {
+        let now = Instant::now();
+        let mut animating = false;
+        for (&id, motion) in self.switches.borrow_mut().iter_mut() {
+            if motion.from == motion.target() {
+                continue;
+            }
+            if now.saturating_duration_since(motion.started) >= SWITCH_DURATION {
+                motion.from = motion.target();
+            } else {
+                animating = true;
+            }
+            unsafe { InvalidateRect(GetDlgItem(window, id as i32), null(), 0) };
+        }
+        if !animating {
+            unsafe { KillTimer(window, SWITCH_TIMER) };
+        }
+    }
+
     fn has_item(&self, item: Item) -> bool {
         (item.id != PREPARE || self.prepare.get())
             && (!matches!(item.id, UPDATE_NOTICE | UPDATE_OVERVIEW) || self.update_available.get())
@@ -1404,6 +1512,7 @@ impl Panel {
                 hovered: Cell::new(null_mut()),
                 _graphics: GdiPlus::start(),
                 tray: Cell::new(false),
+                startup_managed: Cell::new(false),
                 appearance: Cell::new(appearance),
                 corner: Cell::new(appearance.corner),
                 per_game: Cell::new(false),
@@ -1424,6 +1533,7 @@ impl Panel {
                 card: CreateSolidBrush(CARD),
                 sidebar: CreateSolidBrush(SIDEBAR),
                 controls: RefCell::new(Vec::new()),
+                switches: RefCell::new(BTreeMap::new()),
                 fonts: RefCell::new([null_mut(); 5]),
             });
             let class = WNDCLASSEXW {
@@ -1481,7 +1591,7 @@ impl Panel {
                 .iter()
                 .flat_map(|(owner, items)| items.iter().map(move |item| (*owner, *item)))
             {
-                let label = !item.is_button();
+                let label = !item.is_button() && !item.is_edit();
                 let visible =
                     panel.state.has_item(item) && owner.is_none_or(|page| page == Page::Overview);
                 let label_style = if matches!(
@@ -1494,14 +1604,23 @@ impl Panel {
                 };
                 let style = WS_CHILD
                     | if visible { WS_VISIBLE } else { 0 }
-                    | if label {
+                    | if item.is_edit() {
+                        WS_TABSTOP | WS_BORDER | (ES_NUMBER | ES_CENTER | ES_AUTOHSCROLL) as u32
+                    } else if label {
                         label_style
                     } else {
                         WS_TABSTOP | BS_OWNERDRAW as u32
                     };
                 let control = CreateWindowExW(
                     0,
-                    wide(if label { "STATIC" } else { "BUTTON" }).as_ptr(),
+                    wide(if item.is_edit() {
+                        "EDIT"
+                    } else if label {
+                        "STATIC"
+                    } else {
+                        "BUTTON"
+                    })
+                    .as_ptr(),
                     wide(item.text).as_ptr(),
                     style,
                     0,
@@ -1515,6 +1634,9 @@ impl Panel {
                 );
                 if control.is_null() {
                     return Err(Error::last_os_error().to_string());
+                }
+                if item.is_edit() {
+                    SendMessageW(control, EM_SETLIMITTEXT, 3, 0);
                 }
                 SetWindowSubclass(
                     control,
@@ -1573,6 +1695,7 @@ impl Panel {
             cpu.clone_into(&mut self.last_cpu);
         }
         if self.last_enabled != Some(enabled) {
+            self.state.set_switch(self.window, TOGGLE, enabled);
             self.update_text(
                 TOGGLE,
                 if enabled {
@@ -1628,11 +1751,15 @@ impl Panel {
     }
 
     pub fn refresh_startup(&self) {
+        let managed = startup::managed();
+        self.state.startup_managed.set(managed);
+        let enabled = managed || startup::enabled();
+        self.state.set_switch(self.window, STARTUP, enabled);
         self.update_text(
             STARTUP,
-            if startup::managed() {
+            if managed {
                 "Iniciar no Windows · tarefa"
-            } else if startup::enabled() {
+            } else if enabled {
                 "Iniciar no Windows · sim"
             } else {
                 "Iniciar no Windows · não"
@@ -1641,6 +1768,7 @@ impl Panel {
     }
 
     pub fn set_auto_capture(&self, enabled: bool) {
+        self.state.set_switch(self.window, AUTO_CAPTURE, enabled);
         self.update_text(
             AUTO_CAPTURE,
             if enabled {
@@ -1652,6 +1780,7 @@ impl Panel {
     }
 
     pub fn set_start_minimized(&self, enabled: bool) {
+        self.state.set_switch(self.window, START_MINIMIZED, enabled);
         self.update_text_if_changed(
             START_MINIMIZED,
             if enabled {
@@ -1817,6 +1946,9 @@ impl Panel {
 
     pub fn set_appearance(&self, appearance: Appearance) {
         self.state.appearance.set(appearance);
+        self.state
+            .set_switch(self.window, GRAPH_METRICS, appearance.show_graphs);
+        self.state.set_switch(self.window, LOW, appearance.show_low);
         self.update_text_if_changed(
             GRAPH_METRICS,
             if appearance.show_graphs {
@@ -1830,8 +1962,6 @@ impl Panel {
             (PICK_THEME, "Tema", THEMES[appearance.theme].name),
             (PICK_COLOR, "Cor", COLORS[appearance.color].0),
             (PICK_FONT, "Fonte", FONTS[appearance.font]),
-            (PICK_SIZE, "Tamanho", SCALES[appearance.size].0),
-            (PICK_OPACITY, "Opacidade", OPACITIES[appearance.opacity].0),
             (
                 LOW,
                 "1% low",
@@ -1844,6 +1974,8 @@ impl Panel {
         ] {
             self.update_text_if_changed(id, &format!("{field} · {value}"));
         }
+        self.update_text_if_changed(SIZE_INPUT, &appearance.size.to_string());
+        self.update_text_if_changed(OPACITY_INPUT, &appearance.opacity.to_string());
         self.update_position();
         self.refresh_metrics();
         redraw_panel(self.window);
@@ -1858,6 +1990,10 @@ impl Panel {
         };
         if page != current {
             self.state.metric_page.set(page);
+            self.state
+                .switches
+                .borrow_mut()
+                .retain(|id, _| *id < METRIC_BASE);
             self.refresh_metrics();
             redraw_panel(self.window);
         }
@@ -1881,6 +2017,7 @@ impl Panel {
             let index = offset + row;
             let base = METRIC_BASE + row * 3;
             let visible = metrics.shows(field);
+            self.state.set_switch(self.window, base, visible);
             self.update_text_if_changed(METRIC_LABEL + row, field.label());
             self.update_text_if_changed(base, if visible { "Ocultar" } else { "Mostrar" });
             self.enable_if_changed(base, !visible || metrics.count() > 1);
@@ -2016,17 +2153,13 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 let id = w & 0xffff;
                 if id == HIDE {
                     hide_to_tray(window, state);
-                } else if id == LARGER_PREVIEW {
-                    state.show_page(window, Page::Preview);
-                } else if id == CLOSE_PREVIEW {
-                    state.show_page(window, Page::Appearance);
                 } else if id == COMPARE_FRAMEGEN {
                     state.show_page(window, Page::FrameGen);
                 } else if id == BACK_TO_BENCHMARK {
                     state.show_page(window, Page::Benchmark);
                 } else if let Some(page) = Page::for_navigation(id) {
                     state.show_page(window, page);
-                } else if (PICK_LAYOUT..=PICK_OPACITY).contains(&id) || id == PICK_GROUP_PALETTE {
+                } else if (PICK_LAYOUT..=PICK_FONT).contains(&id) {
                     appearance_menu(window, state, id);
                 } else if id == UPDATE_OVERVIEW {
                     PostMessageW(window, ACTION, UPDATE, 0);
@@ -2045,7 +2178,9 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     if action < METRIC_BASE + METRICS.len() * 3 {
                         PostMessageW(window, ACTION, action, 0);
                     }
-                } else if shortcut_action(id).is_some()
+                } else if (GROUP_PALETTE_BASE..GROUP_PALETTE_BASE + GROUP_PALETTES.len())
+                    .contains(&id)
+                    || shortcut_action(id).is_some()
                     || matches!(
                         id,
                         TOGGLE
@@ -2065,7 +2200,6 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                             | PICK_FRAMEGEN_RUN
                             | METRIC_PREVIOUS
                             | METRIC_NEXT
-                            | GROUP_METRICS
                             | GRAPH_METRICS
                             | THERMAL_LIMITS
                     )
@@ -2107,40 +2241,21 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                 SetDCBrushColor(dc, rgb(30, 39, 50));
                 FillRect(dc, &separator, GetStockObject(DC_BRUSH));
                 let page = state.page.get();
-                let preview = match page {
-                    Page::Appearance => Some((413, 119, 207, 152)),
-                    Page::Preview => Some((188, 115, 438, 257)),
-                    _ => None,
-                };
-                {
-                    let shapes = Paint::new(dc);
-                    for &bounds in page.cards() {
-                        shapes.rounded(
-                            layout.content_pixels(bounds),
-                            s(CARD_RADIUS),
-                            CARD,
-                            Some((BORDER, s(1))),
-                        );
-                    }
-                    if let Some(bounds) = preview {
-                        shapes.rounded(
-                            layout.content_pixels(bounds),
-                            s(BUTTON_RADIUS),
-                            SIDEBAR,
-                            Some((BORDER, s(1))),
-                        );
-                    }
+                let shapes = Paint::new(dc);
+                for &bounds in page.cards() {
+                    shapes.rounded(
+                        layout.content_pixels(bounds),
+                        s(CARD_RADIUS),
+                        CARD,
+                        Some((BORDER, s(1))),
+                    );
                 }
+                drop(shapes);
                 draw_brand(dc, state, dpi);
-                if let Some(bounds) = preview {
-                    let mut inner = layout.content_pixels(bounds);
-                    InflateRect(&mut inner, -s(9), -s(9));
-                    draw_preview(dc, inner, state.appearance.get());
-                }
                 EndPaint(window, &paint);
                 0
             }
-            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
                 let dc = w as HDC;
                 let item = state.item_for(l as HWND);
                 let ink = match item.map(|item| item.font) {
@@ -2205,6 +2320,10 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                     };
                 }
                 result
+            }
+            WM_TIMER if w == SWITCH_TIMER => {
+                state.tick_switches(window);
+                0
             }
             WM_SIZE if w != SIZE_MINIMIZED as usize => {
                 state.layout_window(window);
@@ -2317,6 +2436,40 @@ fn draw_brand(dc: HDC, state: &State, dpi: u32) {
     }
 }
 
+pub fn set_percentage(appearance: &mut Appearance, id: usize, value: isize) -> bool {
+    let setting = match id {
+        SIZE_INPUT if (50..=150).contains(&value) => &mut appearance.size,
+        OPACITY_INPUT if (50..=100).contains(&value) => &mut appearance.opacity,
+        _ => return false,
+    };
+    if isize::from(*setting) == value {
+        return false;
+    }
+    *setting = value as u8;
+    true
+}
+
+fn commit_percentage(window: HWND, id: usize, state: &State) {
+    let appearance = state.appearance.get();
+    let (previous, max) = if id == SIZE_INPUT {
+        (appearance.size, 150)
+    } else {
+        (appearance.opacity, 100)
+    };
+    let mut buffer = [0u16; 8];
+    let len = unsafe { GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
+    let value = String::from_utf16_lossy(&buffer[..len as usize]).parse::<u16>();
+    let value = value.map_or(previous, |value| value.clamp(50, max) as u8);
+    unsafe {
+        if value != previous {
+            PostMessageW(GetParent(window), ACTION, id, isize::from(value));
+        }
+        if String::from_utf16_lossy(&buffer[..len as usize]) != value.to_string() {
+            SetWindowTextW(window, wide(&value.to_string()).as_ptr());
+        }
+    }
+}
+
 unsafe extern "system" fn control_proc(
     window: HWND,
     message: u32,
@@ -2327,6 +2480,21 @@ unsafe extern "system" fn control_proc(
 ) -> LRESULT {
     let state = unsafe { &*(data as *const State) };
     unsafe {
+        let id = GetDlgCtrlID(window) as usize;
+        if matches!(id, SIZE_INPUT | OPACITY_INPUT) {
+            match message {
+                WM_GETDLGCODE if w == usize::from(VK_RETURN) => {
+                    return DefSubclassProc(window, message, w, l) | DLGC_WANTALLKEYS as isize;
+                }
+                WM_KEYDOWN if w == usize::from(VK_RETURN) => {
+                    commit_percentage(window, id, state);
+                    return 0;
+                }
+                WM_CHAR if w == usize::from(VK_RETURN) => return 0,
+                WM_KILLFOCUS => commit_percentage(window, id, state),
+                _ => {}
+            }
+        }
         match message {
             WM_ERASEBKGND => {
                 let mut rect = RECT::default();
@@ -2380,11 +2548,16 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
     let page = state.page.get();
     let nav = Page::for_navigation(id);
     let in_sidebar = nav.is_some() || id == HIDE;
-    let active = nav.is_some_and(|section| {
-        section == page
-            || (section == Page::Appearance && page == Page::Preview)
-            || (section == Page::Benchmark && page == Page::FrameGen)
-    });
+    let palette = id
+        .checked_sub(GROUP_PALETTE_BASE)
+        .and_then(|index| GROUP_PALETTES.get(index));
+    let selected_palette =
+        palette.is_some() && id - GROUP_PALETTE_BASE == state.appearance.get().group_palette;
+    let motion = state.switches.borrow().get(&id).copied();
+    let active = selected_palette
+        || nav.is_some_and(|section| {
+            section == page || (section == Page::Benchmark && page == Page::FrameGen)
+        });
     let primary = matches!(id, CHOOSE_WINDOW | BENCHMARK | UPDATE_OVERVIEW)
         || id == UPDATE && state.update_available.get();
     let quiet = id == QUIT;
@@ -2458,7 +2631,7 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
     {
         let shapes = Paint::new(item.hDC);
         shapes.rounded(rect, s(BUTTON_RADIUS), color, border);
-        if active {
+        if active && in_sidebar {
             let top = rect.top + (rect.bottom - rect.top - s(16)) / 2;
             shapes.rounded(
                 RECT {
@@ -2486,37 +2659,85 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
                 None,
             );
         }
-        if id == PICK_GROUP_PALETTE {
-            for (index, color) in GROUP_PALETTES[state.appearance.get().group_palette]
-                .1
-                .into_iter()
-                .enumerate()
-            {
-                let right = rect.right - s(40 - index as i32 * 11);
+        if let Some((_, colors)) = palette {
+            for (index, color) in colors.iter().copied().enumerate() {
+                let right = rect.right - s(33 - index as i32 * 17);
                 shapes.rounded(
                     RECT {
-                        left: right - s(8),
-                        top: y,
+                        left: right - s(13),
+                        top: y - s(1),
                         right,
-                        bottom: y + s(8),
+                        bottom: y + s(9),
                     },
-                    s(4),
+                    s(5),
                     color,
                     None,
                 );
             }
         }
+        if let Some(motion) = motion {
+            let position = motion.position(Instant::now());
+            let width = s(34);
+            let height = s(18);
+            let left = if switch_label(id).is_some() {
+                rect.right - s(9) - width
+            } else {
+                rect.left + (rect.right - rect.left - width) / 2
+            };
+            let top = rect.top + (rect.bottom - rect.top - height) / 2;
+            let fill = mix(rgb(72, 85, 101), accent, (position * 100.0).round() as u32);
+            shapes.rounded(
+                RECT {
+                    left,
+                    top,
+                    right: left + width,
+                    bottom: top + height,
+                },
+                height / 2,
+                fill,
+                None,
+            );
+            let inset = s(2);
+            let diameter = height - 2 * inset;
+            let knob = left + inset + ((width - height) as f32 * position).round() as i32;
+            shapes.rounded(
+                RECT {
+                    left: knob,
+                    top: top + inset,
+                    right: knob + diameter,
+                    bottom: top + inset + diameter,
+                },
+                diameter / 2,
+                if disabled { DISABLED_TEXT } else { WHITE },
+                None,
+            );
+            if switch_label(id).is_none() {
+                return;
+            }
+        }
     }
 
     let mut label = [0u16; 96];
-    let opens_menu = (PICK_LAYOUT..=PICK_OPACITY).contains(&id)
+    let opens_menu = (PICK_LAYOUT..=PICK_FONT).contains(&id)
         || matches!(
             id,
-            GPU_MENU | COOLER_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU | PICK_GROUP_PALETTE
+            GPU_MENU | COOLER_MENU | MONITOR_MENU | BENCHMARK_LIMIT_MENU
         );
-    let left_aligned = in_sidebar || opens_menu;
+    let left_aligned = in_sidebar || opens_menu || motion.is_some() || palette.is_some();
     unsafe {
-        let text_len = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32);
+        let text_len = if motion.is_some()
+            && let Some(text) = switch_label(id)
+        {
+            let text = wide(if id == STARTUP && state.startup_managed.get() {
+                "Agendador do Windows"
+            } else {
+                text
+            });
+            label[..text.len()].copy_from_slice(&text);
+            text.len() as i32 - 1
+        } else {
+            GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32)
+        };
         let font = SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HFONT;
         let previous = if font.is_null() {
             null_mut()
@@ -2527,8 +2748,8 @@ fn draw_button(item: &DRAWITEMSTRUCT, state: &State) {
         SetTextColor(item.hDC, ink);
         let mut text_rect = rect;
         text_rect.left += s(if in_sidebar { 17 } else { BUTTON_PADDING });
-        text_rect.right -= s(if id == PICK_GROUP_PALETTE {
-            52
+        text_rect.right -= s(if motion.is_some() || palette.is_some() {
+            51
         } else if opens_menu {
             MENU_ARROW_PADDING
         } else {
@@ -2573,17 +2794,10 @@ pub fn apply_appearance_choice(appearance: &mut Appearance, id: usize) -> bool {
         appearance.show_graphs = !appearance.show_graphs;
         return true;
     }
-    if id == GROUP_METRICS {
-        let changed = appearance.layout != HARDWARE_LAYOUT;
-        appearance.layout = HARDWARE_LAYOUT;
-        return appearance.metrics.group_hardware() || changed;
-    }
     for (base, length, value) in [
         (COLOR_BASE, COLORS.len(), &mut appearance.color),
         (FONT_BASE, FONTS.len(), &mut appearance.font),
         (THEME_BASE, THEMES.len(), &mut appearance.theme),
-        (SIZE_BASE, SCALES.len(), &mut appearance.size),
-        (OPACITY_BASE, OPACITIES.len(), &mut appearance.opacity),
         (LAYOUT_BASE, LAYOUTS.len(), &mut appearance.layout),
         (
             GROUP_PALETTE_BASE,
@@ -2657,32 +2871,11 @@ fn appearance_menu(window: HWND, state: &State, button: usize) {
                 .map(|&(label, color)| (label, Some(color)))
                 .collect(),
         ),
-        PICK_GROUP_PALETTE => (
-            "CORES DE CPU E GPU",
-            GROUP_PALETTE_BASE,
-            appearance.group_palette,
-            GROUP_PALETTES
-                .iter()
-                .map(|&(label, _)| (label, None))
-                .collect(),
-        ),
         PICK_FONT => (
             "FONTE",
             FONT_BASE,
             appearance.font,
             FONTS.into_iter().map(|label| (label, None)).collect(),
-        ),
-        PICK_SIZE => (
-            "TAMANHO",
-            SIZE_BASE,
-            appearance.size,
-            SCALES.iter().map(|(label, _)| (*label, None)).collect(),
-        ),
-        PICK_OPACITY => (
-            "OPACIDADE",
-            OPACITY_BASE,
-            appearance.opacity,
-            OPACITIES.iter().map(|(label, _)| (*label, None)).collect(),
         ),
         _ => return,
     };

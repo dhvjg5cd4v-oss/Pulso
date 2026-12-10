@@ -102,62 +102,116 @@ pub const THEMES: [Theme; 7] = [
     },
 ];
 
-pub const SCALES: [(&str, i32); 4] = [("85%", 85), ("100%", 100), ("115%", 115), ("130%", 130)];
-pub const OPACITIES: [(&str, u8); 4] = [("70%", 179), ("85%", 217), ("93%", 237), ("100%", 255)];
-pub const LAYOUTS: [&str; 5] = [
-    "Cartão vertical",
-    "Faixa horizontal",
-    "Painel amplo",
-    "Compacto",
-    "Colunas CPU e GPU",
-];
-pub const COMPACT_LAYOUT: usize = 3;
-pub const HARDWARE_LAYOUT: usize = 4;
-pub const HARDWARE_HEADER_HEIGHT: i32 = 40;
+const LEGACY_SIZES: [u8; 4] = [85, 100, 115, 130];
+const LEGACY_OPACITIES: [u8; 4] = [70, 85, 93, 100];
+pub const LAYOUTS: [&str; 2] = ["Coluna vertical", "Coluna horizontal"];
 pub const GRAPH_HEIGHT: i32 = 24;
+const HARDWARE_HEADER_HEIGHT: i32 = 39;
 
 pub struct Grid {
-    pub columns: i32,
-    pub card_width: i32,
+    columns: i32,
+    card_width: i32,
     pub card_height: i32,
-    pub gap: i32,
+    gap: i32,
     pub margin: i32,
-    pub top: i32,
-}
-
-pub struct HardwareColumns {
+    top: i32,
+    horizontal: bool,
     counts: [i32; 2],
-    height: i32,
-    general_rows: i32,
+    general: i32,
 }
 
-impl HardwareColumns {
-    pub fn bounds(&self, group: HardwareGroup, grid: &Grid) -> Option<(i32, i32, i32, i32)> {
-        if self.counts[group as usize] == 0 {
-            return None;
-        }
-        let both = self.counts.iter().all(|&count| count > 0);
-        let x = grid.margin
-            + if both {
-                group as i32 * (grid.card_width + grid.gap)
-            } else {
-                0
-            };
-        let width = if both {
-            grid.card_width
-        } else {
-            2 * grid.card_width + grid.gap
-        };
-        Some((x, grid.top, width, self.height))
+impl Grid {
+    fn body_width(&self) -> i32 {
+        self.columns * (self.card_width + self.gap) - self.gap
     }
 
-    pub fn general_top(&self, grid: &Grid) -> i32 {
-        grid.top
-            + if self.height > 0 {
-                self.height + grid.gap
+    fn row_stride(&self) -> i32 {
+        self.card_height + self.gap
+    }
+
+    fn group_height(&self, group: usize) -> i32 {
+        if self.counts[group] == 0 {
+            return 0;
+        }
+        let rows = if self.horizontal {
+            (self.counts[group] + self.columns - 1) / self.columns
+        } else {
+            self.counts[0].max(self.counts[1])
+        };
+        HARDWARE_HEADER_HEIGHT + rows * self.row_stride()
+    }
+
+    pub fn bounds(&self, group: HardwareGroup) -> Option<(i32, i32, i32, i32)> {
+        let index = group as usize;
+        let height = self.group_height(index);
+        if height == 0 {
+            return None;
+        }
+        if self.horizontal {
+            let cpu_height = self.group_height(0);
+            let y = self.top
+                + if index == 1 && cpu_height > 0 {
+                    cpu_height + self.gap
+                } else {
+                    0
+                };
+            Some((self.margin, y, self.body_width(), height))
+        } else if self.counts.iter().all(|count| *count > 0) {
+            let x = self.margin + index as i32 * (self.card_width + self.gap);
+            Some((x, self.top, self.card_width, height))
+        } else {
+            Some((self.margin, self.top, self.body_width(), height))
+        }
+    }
+
+    fn hardware_bottom(&self) -> i32 {
+        [HardwareGroup::Cpu, HardwareGroup::Gpu]
+            .into_iter()
+            .filter_map(|group| self.bounds(group).map(|(_, y, _, height)| y + height))
+            .max()
+            .unwrap_or(self.top)
+    }
+
+    fn general_top(&self) -> i32 {
+        let bottom = self.hardware_bottom();
+        if bottom == self.top {
+            bottom
+        } else {
+            bottom + self.gap
+        }
+    }
+
+    pub fn metric_bounds(&self, group: Option<HardwareGroup>, index: i32) -> (i32, i32, i32) {
+        if let Some((x, y, width, _)) = group.and_then(|group| self.bounds(group)) {
+            if self.horizontal {
+                let x = x + (index % self.columns) * (self.card_width + self.gap);
+                (
+                    x + 5,
+                    y + HARDWARE_HEADER_HEIGHT + index / self.columns * self.row_stride(),
+                    self.card_width - 10,
+                )
             } else {
-                0
+                (
+                    x + 5,
+                    y + HARDWARE_HEADER_HEIGHT + index * self.row_stride(),
+                    width - 10,
+                )
             }
+        } else {
+            let x = self.margin + (index % self.columns) * (self.card_width + self.gap);
+            let y = self.general_top() + (index / self.columns) * self.row_stride();
+            (x, y, self.card_width)
+        }
+    }
+
+    pub fn dimensions(&self) -> (i32, i32) {
+        let bottom = if self.general == 0 {
+            self.hardware_bottom()
+        } else {
+            let rows = (self.general + self.columns - 1) / self.columns;
+            self.general_top() + rows * self.row_stride() - self.gap
+        };
+        (self.body_width() + 2 * self.margin, bottom + self.margin)
     }
 }
 
@@ -167,8 +221,8 @@ pub struct Appearance {
     pub group_palette: usize,
     pub font: usize,
     pub theme: usize,
-    pub size: usize,
-    pub opacity: usize,
+    pub size: u8,
+    pub opacity: u8,
     pub layout: usize,
     pub corner: usize,
     pub show_low: bool,
@@ -183,8 +237,8 @@ impl Default for Appearance {
             group_palette: 0,
             font: 0,
             theme: 0,
-            size: 1,
-            opacity: 2,
+            size: 100,
+            opacity: 93,
             layout: 0,
             corner: 0,
             show_low: true,
@@ -208,109 +262,43 @@ impl Appearance {
         &THEMES[self.theme]
     }
     pub fn scaled_dpi(self, dpi: i32) -> i32 {
-        (dpi * SCALES[self.size].1 + 50) / 100
+        (dpi * i32::from(self.size) + 50) / 100
     }
     pub fn alpha(self) -> u8 {
-        OPACITIES[self.opacity].1
+        ((u16::from(self.opacity) * 255 + 50) / 100) as u8
     }
     pub fn grid(self) -> Grid {
-        let mut grid = match self.layout {
-            1 => Grid {
-                columns: self.metrics.count().min(8) as i32,
-                card_width: 150,
-                card_height: 87,
-                gap: 8,
-                margin: 14,
-                top: 40,
-            },
-            2 => Grid {
-                columns: 3,
-                card_width: 320,
-                card_height: 105,
-                gap: 14,
-                margin: 22,
-                top: if self.metrics.shows(Metric::Frame) {
-                    237
-                } else {
-                    81
-                },
-            },
-            COMPACT_LAYOUT => Grid {
-                columns: self.metrics.count().min(2) as i32,
-                card_width: 151,
-                card_height: 42,
-                gap: 4,
-                margin: 8,
-                top: 34,
-            },
-            HARDWARE_LAYOUT => Grid {
-                columns: 2,
-                card_width: 181,
-                card_height: 42,
-                gap: 8,
-                margin: 12,
-                top: 36,
-            },
-            _ => Grid {
-                columns: 2,
-                card_width: 164,
-                card_height: 79,
-                gap: 8,
-                margin: 14,
-                top: 40,
-            },
-        };
-        if self.show_graphs {
-            grid.card_height += GRAPH_HEIGHT;
-        }
-        grid
-    }
-
-    pub fn hardware_columns(self, grid: &Grid) -> Option<HardwareColumns> {
-        if self.layout != HARDWARE_LAYOUT {
-            return None;
-        }
         let mut counts = [0i32; 2];
-        for metric in self.metrics.visible() {
-            if let Some(group) = metric.hardware_group() {
-                counts[group as usize] += 1;
-            }
+        for group in self.metrics.visible().filter_map(Metric::hardware_group) {
+            counts[group as usize] += 1;
         }
-        let height = counts[0].max(counts[1]);
-        let height = if height == 0 {
-            0
-        } else {
-            HARDWARE_HEADER_HEIGHT + height * (grid.card_height + grid.gap)
-        };
-        let general_cards = self.metrics.count() as i32 - counts[0] - counts[1];
-        Some(HardwareColumns {
+        let general = self.metrics.count() as i32 - counts[0] - counts[1];
+        let horizontal = self.layout == 1;
+        Grid {
+            columns: if horizontal {
+                counts[0].max(counts[1]).max(general).clamp(1, 5)
+            } else {
+                2
+            },
+            card_width: 181,
+            card_height: 47 + if self.show_graphs { GRAPH_HEIGHT } else { 0 },
+            gap: 8,
+            margin: 12,
+            top: 36,
+            horizontal,
             counts,
-            height,
-            general_rows: (general_cards + 1) / 2,
-        })
+            general,
+        }
     }
 
     pub fn dimensions(self) -> (i32, i32) {
-        let grid = self.grid();
-        let bottom = if let Some(columns) = self.hardware_columns(&grid) {
-            if columns.general_rows == 0 {
-                grid.top + columns.height
-            } else {
-                columns.general_top(&grid) + columns.general_rows * (grid.card_height + grid.gap)
-                    - grid.gap
-            }
-        } else {
-            let rows = (self.metrics.count() as i32 + grid.columns - 1) / grid.columns;
-            grid.top + rows * (grid.card_height + grid.gap) - grid.gap
-        };
-        (
-            2 * grid.margin + grid.columns * grid.card_width + (grid.columns - 1) * grid.gap,
-            bottom + grid.margin,
-        )
+        self.grid().dimensions()
     }
 
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut size = None;
+        let mut opacity = None;
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             if key == "metricas" {
                 settings.metrics = Metrics::decode(value);
@@ -324,21 +312,27 @@ impl Appearance {
                 "cores-grupos" if index < GROUP_PALETTES.len() => settings.group_palette = index,
                 "fonte" if index < FONTS.len() => settings.font = index,
                 "tema" if index < THEMES.len() => settings.theme = index,
-                "tamanho" if index < SCALES.len() => settings.size = index,
-                "opacidade" if index < OPACITIES.len() => settings.opacity = index,
-                "layout" if index < LAYOUTS.len() => settings.layout = index,
+                "tamanho" if index < LEGACY_SIZES.len() => settings.size = LEGACY_SIZES[index],
+                "opacidade" if index < LEGACY_OPACITIES.len() => {
+                    settings.opacity = LEGACY_OPACITIES[index]
+                }
+                "tamanho-pct" if (50..=150).contains(&index) => size = Some(index as u8),
+                "opacidade-pct" if (50..=100).contains(&index) => opacity = Some(index as u8),
+                "layout" => settings.layout = usize::from(index == 1),
                 "canto" if index < preferences::CORNERS.len() => settings.corner = index,
                 "low" => settings.show_low = index == 1,
                 "graficos" => settings.show_graphs = index == 1,
                 _ => {}
             }
         }
+        settings.size = size.unwrap_or(settings.size);
+        settings.opacity = opacity.unwrap_or(settings.opacity);
         settings
     }
 
     pub fn encode(self) -> String {
         format!(
-            "cor={}\ncores-grupos={}\nfonte={}\ntema={}\ntamanho={}\nopacidade={}\nlayout={}\ncanto={}\nlow={}\ngraficos={}\nmetricas={}\n",
+            "cor={}\ncores-grupos={}\nfonte={}\ntema={}\ntamanho-pct={}\nopacidade-pct={}\nlayout={}\ncanto={}\nlow={}\ngraficos={}\nmetricas={}\n",
             self.color,
             self.group_palette,
             self.font,
@@ -359,32 +353,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn columns_separate_visible_hardware_and_expand_when_one_group_is_hidden() {
-        let mut appearance = Appearance::parse(
-            "layout=4\ncores-grupos=2\nmetricas=cpu,cpu-temp,gpu,vram,gpu-hotspot,fps,frame,ram\n",
-        );
-        let grid = appearance.grid();
-        let columns = appearance.hardware_columns(&grid).unwrap();
-        assert_eq!(columns.counts, [3, 3]);
-        assert_eq!(columns.general_rows, 1);
-        let (cpu_x, top, cpu_width, height) = columns.bounds(HardwareGroup::Cpu, &grid).unwrap();
-        let (gpu_x, gpu_top, gpu_width, gpu_height) =
-            columns.bounds(HardwareGroup::Gpu, &grid).unwrap();
-        assert_eq!((top, height, cpu_width), (gpu_top, gpu_height, gpu_width));
-        assert_eq!(gpu_x - (cpu_x + cpu_width), grid.gap);
-        assert!(columns.general_top(&grid) > top + height);
-        assert_eq!(Appearance::parse(&appearance.encode()), appearance);
-        assert_ne!(
-            appearance.group_color(HardwareGroup::Cpu),
-            appearance.group_color(HardwareGroup::Gpu)
-        );
-        appearance.metrics = Metrics::decode("gpu,vram,gpu-hotspot");
-        let columns = appearance.hardware_columns(&grid).unwrap();
-        assert!(columns.bounds(HardwareGroup::Cpu, &grid).is_none());
-        let (x, y, width, height) = columns.bounds(HardwareGroup::Gpu, &grid).unwrap();
+    fn migrates_old_layouts_and_preserves_scale_and_opacity() {
+        for old in 0..=4 {
+            let appearance = Appearance::parse(&format!("layout={old}\ntamanho=3\nopacidade=2"));
+            assert_eq!(appearance.layout, usize::from(old == 1));
+            assert_eq!(
+                (appearance.size, appearance.opacity, appearance.alpha()),
+                (130, 93, 237)
+            );
+            assert_eq!(Appearance::parse(&appearance.encode()), appearance);
+        }
+        let values = Appearance::parse("tamanho-pct=50\ntamanho=3\nopacidade-pct=100");
         assert_eq!(
-            appearance.dimensions(),
-            (x + width + grid.margin, y + height + grid.margin)
+            (values.size, values.opacity, values.scaled_dpi(96)),
+            (50, 100, 48)
         );
+    }
+
+    #[test]
+    fn both_layouts_keep_hardware_groups_and_performance_cards_separate() {
+        for layout in 0..=1 {
+            let appearance = Appearance::parse(&format!(
+                "layout={layout}\nmetricas=cpu,cpu-temp,gpu,vram,gpu-hotspot,fps,frame,ram",
+            ));
+            let grid = appearance.grid();
+            let (cx, cy, cw, ch) = grid.bounds(HardwareGroup::Cpu).unwrap();
+            let (gx, gy, gw, gh) = grid.bounds(HardwareGroup::Gpu).unwrap();
+            if layout == 0 {
+                assert_eq!((cy, ch, cw), (gy, gh, gw));
+                assert!(cx + cw < gx);
+            } else {
+                assert_eq!((cx, cw), (gx, gw));
+                assert!(cy + ch < gy);
+            }
+            assert!(grid.metric_bounds(None, 0).1 > (cy + ch).max(gy + gh));
+        }
     }
 }

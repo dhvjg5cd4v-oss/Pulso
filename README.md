@@ -1,4 +1,4 @@
-# Pulso 0.22
+# Pulso 0.23
 
 Monitor de desempenho para jogos no Windows 10 e 11 e no Linux x86_64. O painel e a coleta de CPU e RAM são em Rust.
 
@@ -33,11 +33,11 @@ Se o painel indicar que a captura parou, selecione novamente o jogo com **Ctrl +
 Os menus de Aparência, GPU, Monitor e da área de notificação têm tema escuro. As opções ativas ficam marcadas, e os temas e as cores têm amostras no menu.
 
 - Em **Aparência**, escolha entre sete temas de fundo do overlay, 14 cores de destaque, oito paletas para CPU e GPU e cinco fontes. Você também pode ajustar o tamanho e a opacidade.
-- Em **Aparência → Layout**, escolha **Cartão vertical**, **Faixa horizontal**, **Painel amplo**, **Compacto** ou **Colunas CPU e GPU**. O Compacto usa cartões menores, rótulos curtos e preserva a potência ao lado do uso, os totais de RAM e VRAM e a API gráfica. O Painel amplo dá mais espaço aos números e exibe um gráfico com a métrica **Tempo do frame** ativa.
-- **Colunas CPU e GPU** coloca a CPU e a RAM à esquerda, e a GPU e a VRAM à direita. FPS e tempo do frame ficam abaixo. Em **Aparência → Cores CPU/GPU**, escolha a combinação de cores. A primeira cor é da CPU e a segunda é da GPU. As cores também identificam os cartões nos outros layouts.
-- Em **Métricas**, use **Mostrar**, **Ocultar**, **Subir** e **Descer** para montar o overlay. A ordem padrão da segunda página inclui **Frequência da CPU** e **Ventoinha do radiador**. **Agrupar CPU e GPU** ativa o layout de colunas e reúne os cartões relacionados. A ordem pode ser ajustada depois com **Subir** e **Descer**.
+- Em **Aparência → Layout**, escolha **Coluna vertical** para empilhar os cartões de cada componente, ou **Coluna horizontal** para organizá-los em faixas. CPU e RAM formam um grupo, GPU e VRAM formam outro, e FPS e tempo de frame ficam abaixo.
+- As **Paletas CPU / GPU** em **Aparência** mostram duas amostras por opção. A primeira cor é da CPU e a segunda é da GPU. Clique na combinação para aplicá-la.
+- Em **Métricas**, use os interruptores para escolher os cartões e **Subir** ou **Descer** para ordenar as estatísticas. A segunda página inclui **Frequência da CPU** e **Ventoinha do radiador**.
 - Em **Métricas → Gráficos**, exiba barras de valor atual e máximos observados desde o início da captura. Uso e potência de CPU e GPU têm barras próprias. Os máximos também ficam disponíveis para clocks, temperaturas, memória, FPS, tempo do frame e rotação. As barras de RAM e VRAM usam a capacidade total quando disponível. As leituras de ventoinha incluem um ícone animado enquanto há rotação.
-- Em **Aparência**, a prévia usa dados simulados e atualiza com as escolhas de layout, cor, fonte, escala e opacidade. **Ampliar prévia** mostra a mesma composição em uma área maior.
+- Digite um valor de **50% a 150%** no campo **Tamanho** ou de **50% a 100%** no campo **Opacidade**. Pressione **Enter** ou saia do campo para aplicar. Valores fora do intervalo são ajustados ao limite mais próximo.
 - Com um jogo selecionado e a captura ativa, mudanças no monitor, layout, posição, tema, escala, opacidade e métricas são salvas no perfil do executável. Jogos ainda sem perfil usam o padrão. **Aparência → Usar padrão neste jogo** restaura os ajustes globais para o jogo ativo. Edite os ajustes sem um jogo ativo para definir o padrão.
 - **Sistema → Captura automática** acompanha, ao receber foco, os jogos que você já selecionou e cujo caminho completo o Windows conseguiu identificar. A opção vem desativada e só alterna a captura fora de benchmarks. Se um jogo mudar de pasta, selecione-o manualmente uma vez. O Pulso recupera as personalizações quando encontra um único perfil com o mesmo nome de executável e o caminho anterior já não existe.
 - A escolha de monitor acompanha o identificador do dispositivo fornecido pelo Windows, inclusive se o número da tela mudar. Preferências antigas são convertidas para a tela conectada que corresponde ao número salvo. Se o dispositivo salvo ficar indisponível, o overlay volta para a janela do jogo.
@@ -55,7 +55,7 @@ Em **Benchmark → Comparar FrameGen**, selecione os CSVs de duas gravações da
 ## Sistema e atualizações
 
 - No instalador, marque **Iniciar o Pulso como administrador ao entrar no Windows** para criar uma tarefa de login para a conta administradora usada na instalação. A tarefa abre o Pulso recolhido. Para removê-la, desmarque a opção ao executar novamente o instalador ou desinstale o Pulso.
-- **Sistema → Iniciar no Windows** configura o início recolhido com as permissões normais da conta. Quando o instalador já configurou uma tarefa, o botão indica **Iniciar no Windows · tarefa**.
+- **Sistema → Iniciar no Windows** configura o início recolhido com as permissões normais da conta. Quando o instalador já configurou uma tarefa elevada, o botão indica **Agendador do Windows**.
 - **Sistema → Abrir recolhido** faz o Pulso abrir na bandeja também quando iniciado manualmente. Clique no ícone perto do relógio para abrir o painel.
 - O Pulso consulta novas versões ao iniciar e a cada seis horas enquanto estiver aberto. Se houver uma versão disponível, **Visão geral** mostra o número da versão e o botão **Atualizar Pulso**, e **Sistema** recebe um indicador. A consulta automática baixa somente as informações da versão.
 - Em **Sistema → Buscar atualizações**, o Pulso verifica a versão mais recente no GitHub. Se houver uma atualização, ele baixa e verifica o pacote antes de pedir sua confirmação. Ao confirmar, ele atualiza a própria pasta e reabre. A edição instalada usa o instalador em segundo plano, e a edição portátil usa o ZIP. Os componentes incluídos recebem as versões do pacote, e as preferências são preservadas.
