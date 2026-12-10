@@ -1,4 +1,4 @@
-# Pulso 0.19
+# Pulso 0.20
 
 Monitor de desempenho para jogos no Windows 10 e 11 e no Linux x86_64. O painel e a coleta de CPU e RAM são em Rust.
 

@@ -1,8 +1,10 @@
 use crate::linux::{POSITIONS, Paths, Settings, find_executable, launch_option};
-use crate::linux_sensors::{Fan, Gpu, Sampler, Snapshot, Temperature};
+use crate::linux_benchmark::{Recording, recordings};
+use crate::linux_sensors::{Fan, GameProcess, Gpu, Sampler, Snapshot, Temperature, game_processes};
 use crate::telemetry::{Level, heat_level};
 use eframe::egui::{self, Color32, RichText};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -64,6 +66,12 @@ pub fn run(settings: Settings, paths: Paths, demo: bool) -> Result<(), Box<dyn s
                 notice: String::new(),
                 mangohud_ready: find_executable("mangohud").is_some(),
                 command: launch_option(true),
+                processes: Vec::new(),
+                game: None,
+                game_ram: None,
+                records: Vec::new(),
+                native: None,
+                framegen: None,
             }))
         }),
     )?;
@@ -90,6 +98,14 @@ fn start_sampling(context: egui::Context) -> Receiver<Snapshot> {
 enum Page {
     Sensors,
     Overlay,
+    Compare,
+}
+
+const GAME_RAM: &str = "RAM do jogo";
+
+struct Capture {
+    path: PathBuf,
+    result: Result<Recording, String>,
 }
 
 struct App {
@@ -104,6 +120,12 @@ struct App {
     notice: String,
     mangohud_ready: bool,
     command: String,
+    processes: Vec<GameProcess>,
+    game: Option<GameProcess>,
+    game_ram: Option<f64>,
+    records: Vec<PathBuf>,
+    native: Option<Capture>,
+    framegen: Option<Capture>,
 }
 
 impl eframe::App for App {
@@ -118,6 +140,7 @@ impl eframe::App for App {
             .and_then(|receiver| receiver.try_recv().ok())
         {
             self.latest = sample;
+            self.game_ram = self.game.as_ref().and_then(GameProcess::ram_gib);
             self.update_peaks();
         }
 
@@ -153,6 +176,7 @@ impl eframe::App for App {
                 for (page, label) in [
                     (Page::Sensors, "Sensores"),
                     (Page::Overlay, "Overlay do jogo"),
+                    (Page::Compare, "FrameGen"),
                 ] {
                     let selected = self.page == page;
                     if ui
@@ -162,6 +186,9 @@ impl eframe::App for App {
                         self.page = page;
                         self.notice.clear();
                         self.mangohud_ready = find_executable("mangohud").is_some();
+                        if page == Page::Compare {
+                            self.refresh_recordings();
+                        }
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
@@ -182,6 +209,7 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| match self.page {
                     Page::Sensors => self.sensors(ui),
                     Page::Overlay => self.overlay(ui),
+                    Page::Compare => self.compare(ui),
                 });
             });
     }
@@ -209,6 +237,7 @@ impl App {
             }
         };
         record("cpu", &cpu_rows(&self.latest));
+        record("cpu", &[Row::new(GAME_RAM, self.game_ram, 1, " GiB")]);
         for gpu in &self.latest.gpus {
             record(&gpu.pci, &gpu_rows(gpu));
         }
@@ -260,6 +289,9 @@ impl App {
                 self.update_peaks();
             }
         });
+        if !self.demo {
+            self.process_picker(ui);
+        }
         ui.add_space(3.0);
         let gpu = self
             .latest
@@ -292,6 +324,18 @@ impl App {
         ui.columns(2, |columns| {
             sensor_card(&mut columns[0], BLUE, "CPU", &self.latest.cpu_name, |ui| {
                 self.rows(ui, BLUE, "cpu", &cpu_rows(&self.latest));
+                if self.game.is_some() {
+                    if self.game_ram.is_some() {
+                        self.rows(
+                            ui,
+                            BLUE,
+                            "cpu",
+                            &[Row::new(GAME_RAM, self.game_ram, 1, " GiB")],
+                        );
+                    } else {
+                        ui.label(RichText::new("RAM do jogo · processo indisponível").color(MUTED));
+                    }
+                }
                 if let Some(fan) = fan {
                     self.rows(
                         ui,
@@ -352,6 +396,37 @@ impl App {
         }
     }
 
+    fn process_picker(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Listar processos").clicked() {
+                self.processes = game_processes();
+            }
+            let previous = self.game.clone();
+            let name = self.game.as_ref().map_or_else(
+                || "Selecionar processo do jogo".to_owned(),
+                |process| format!("{} · PID {}", process.name, process.pid),
+            );
+            egui::ComboBox::from_id_salt("pulso_game_ram")
+                .selected_text(name)
+                .height(260.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.game, None, "Sem processo selecionado");
+                    for process in &self.processes {
+                        ui.selectable_value(
+                            &mut self.game,
+                            Some(process.clone()),
+                            format!("{} · PID {}", process.name, process.pid),
+                        );
+                    }
+                });
+            if self.game != previous {
+                self.peaks.remove(&("cpu".to_owned(), GAME_RAM));
+                self.game_ram = self.game.as_ref().and_then(GameProcess::ram_gib);
+                self.update_peaks();
+            }
+        }).response.on_hover_text("A RAM do jogo mede a memória residente do processo escolhido, incluindo páginas compartilhadas.");
+    }
+
     fn overlay(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Overlay do jogo").size(29.0).strong());
         let (status, color) = if self.mangohud_ready {
@@ -402,11 +477,19 @@ impl App {
                 columns[0].checkbox(&mut self.settings.temperatures, "Temperaturas");
                 columns[0].checkbox(&mut self.settings.clocks, "Frequências");
                 columns[0].checkbox(&mut self.settings.power, "Potência");
-                columns[0].checkbox(&mut self.settings.memory, "RAM e VRAM");
+                columns[0].checkbox(&mut self.settings.system_ram, "RAM do sistema");
+                columns[0].checkbox(&mut self.settings.game_ram, "RAM do jogo");
+                columns[1].checkbox(&mut self.settings.vram, "VRAM");
                 columns[1].checkbox(&mut self.settings.fans, "Ventoinhas da GPU");
                 columns[1].checkbox(&mut self.settings.graphs, "Gráficos de FPS e uso");
                 columns[1].checkbox(&mut self.settings.compact, "Compacto");
             });
+            ui.label(
+                RichText::new(
+                    "RAM indica o sistema. PMEM indica a memória residente do processo do jogo.",
+                )
+                .color(MUTED),
+            );
         });
         if self.settings != previous && !self.demo {
             self.persist();
@@ -428,6 +511,54 @@ impl App {
         }
         if !self.notice.is_empty() {
             ui.label(RichText::new(&self.notice).color(AMBER));
+        }
+    }
+
+    fn refresh_recordings(&mut self) {
+        self.notice.clear();
+        match recordings(&self.paths.benchmarks) {
+            Ok(files) => self.records = files,
+            Err(error) => self.notice = format!("Não foi possível listar as gravações. {error}"),
+        }
+    }
+
+    fn compare(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Comparar FrameGen").size(29.0).strong());
+        ui.label("Grave a mesma cena com as mesmas configurações, primeiro sem FrameGen e depois com FrameGen. Use Shift esquerdo + F2 para iniciar e encerrar cada gravação.");
+        ui.label(RichText::new("O MangoHud mede um fluxo de FPS por captura. Dependendo do jogo e do driver, a leitura pode incluir ou deixar de fora os quadros gerados.").color(MUTED));
+        if ui.button("Atualizar lista de gravações").clicked() {
+            self.refresh_recordings();
+        }
+        if !self.notice.is_empty() {
+            ui.label(RichText::new(&self.notice).color(AMBER));
+        } else if self.records.is_empty() {
+            ui.label(RichText::new("Nenhuma gravação do MangoHud encontrada.").color(MUTED));
+        }
+        ui.columns(2, |columns| {
+            capture_card(
+                &mut columns[0],
+                BLUE,
+                "Sem FrameGen",
+                &self.records,
+                &mut self.native,
+            );
+            capture_card(
+                &mut columns[1],
+                AMBER,
+                "Com FrameGen",
+                &self.records,
+                &mut self.framegen,
+            );
+        });
+        if let (Some(native), Some(framegen)) = (&self.native, &self.framegen) {
+            if native.path == framegen.path {
+                ui.label(
+                    RichText::new("Escolha uma gravação diferente em cada coluna.").color(AMBER),
+                );
+            } else if let (Ok(native), Ok(framegen)) = (&native.result, &framegen.result) {
+                let change = (framegen.fps / native.fps - 1.0) * 100.0;
+                ui.label(format!("Variação do FPS medido · {change:+.1}%").replace('.', ","));
+            }
         }
     }
 
@@ -467,6 +598,65 @@ impl App {
             }
         }
     }
+}
+
+fn capture_card(
+    ui: &mut egui::Ui,
+    accent: Color32,
+    title: &str,
+    files: &[PathBuf],
+    capture: &mut Option<Capture>,
+) {
+    sensor_card(ui, accent, title, "FPS médio amostrado", |ui| {
+        let selected = capture.as_ref().map_or_else(
+            || "Escolher gravação".into(),
+            |capture| recording_name(&capture.path),
+        );
+        egui::ComboBox::from_id_salt(title)
+            .selected_text(selected)
+            .width(ui.available_width())
+            .truncate()
+            .height(260.0)
+            .show_ui(ui, |ui| {
+                for path in files {
+                    let selected = capture
+                        .as_ref()
+                        .is_some_and(|capture| &capture.path == path);
+                    if ui
+                        .selectable_label(selected, recording_name(path))
+                        .clicked()
+                    {
+                        *capture = Some(Capture {
+                            path: path.clone(),
+                            result: Recording::open(path).map_err(|error| error.to_string()),
+                        });
+                    }
+                }
+            });
+        match capture.as_ref().map(|capture| &capture.result) {
+            Some(Ok(recording)) => {
+                ui.label(
+                    RichText::new(reading(Some(recording.fps), 1, " FPS"))
+                        .size(28.0)
+                        .strong(),
+                );
+                ui.label(RichText::new(format!("{} amostras", recording.samples)).color(MUTED));
+            }
+            Some(Err(error)) => {
+                ui.label(RichText::new(error).color(AMBER));
+            }
+            None => {
+                ui.label(RichText::new("—").size(28.0));
+            }
+        }
+    });
+}
+
+fn recording_name(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn sensor_card(
@@ -547,7 +737,7 @@ fn cpu_rows(snapshot: &Snapshot) -> [Row<'static>; 5] {
             " GHz",
         ),
         Row::new("Potência", snapshot.cpu_watts, 1, " W"),
-        Row::new("RAM", snapshot.ram_gib, 1, " GiB").capacity(snapshot.ram_total_gib),
+        Row::new("RAM do sistema", snapshot.ram_gib, 1, " GiB").capacity(snapshot.ram_total_gib),
     ]
 }
 

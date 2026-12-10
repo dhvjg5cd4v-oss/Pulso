@@ -20,7 +20,9 @@ pub struct Settings {
     pub temperatures: bool,
     pub clocks: bool,
     pub power: bool,
-    pub memory: bool,
+    pub system_ram: bool,
+    pub game_ram: bool,
+    pub vram: bool,
     pub fans: bool,
     pub graphs: bool,
     pub show_peaks: bool,
@@ -36,7 +38,9 @@ impl Default for Settings {
             temperatures: true,
             clocks: true,
             power: true,
-            memory: true,
+            system_ram: true,
+            game_ram: true,
+            vram: true,
             fans: true,
             graphs: false,
             show_peaks: true,
@@ -50,7 +54,13 @@ impl Default for Settings {
 impl Settings {
     fn decode(text: &str) -> Self {
         let mut settings = Self::default();
-        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+        let entries = text.lines().filter_map(|line| line.split_once('='));
+        if let Some((_, value)) = entries.clone().filter(|(key, _)| *key == "memory").last() {
+            settings.system_ram = value == "1";
+            settings.game_ram = value == "1";
+            settings.vram = value == "1";
+        }
+        for (key, value) in entries {
             let enabled = value == "1";
             match key {
                 "position" => {
@@ -62,7 +72,9 @@ impl Settings {
                 "temperatures" => settings.temperatures = enabled,
                 "clocks" => settings.clocks = enabled,
                 "power" => settings.power = enabled,
-                "memory" => settings.memory = enabled,
+                "system_ram" => settings.system_ram = enabled,
+                "game_ram" => settings.game_ram = enabled,
+                "vram" => settings.vram = enabled,
                 "fans" => settings.fans = enabled,
                 "graphs" => settings.graphs = enabled,
                 "show_peaks" => settings.show_peaks = enabled,
@@ -77,12 +89,14 @@ impl Settings {
 
     pub fn save(&self, paths: &Paths) -> io::Result<()> {
         let settings = format!(
-            "position={}\ntemperatures={}\nclocks={}\npower={}\nmemory={}\nfans={}\ngraphs={}\nshow_peaks={}\ncompact={}\ngpu={}\ncooler={}\n",
+            "position={}\ntemperatures={}\nclocks={}\npower={}\nsystem_ram={}\ngame_ram={}\nvram={}\nfans={}\ngraphs={}\nshow_peaks={}\ncompact={}\ngpu={}\ncooler={}\n",
             POSITIONS[self.position].1,
             u8::from(self.temperatures),
             u8::from(self.clocks),
             u8::from(self.power),
-            u8::from(self.memory),
+            u8::from(self.system_ram),
+            u8::from(self.game_ram),
+            u8::from(self.vram),
             u8::from(self.fans),
             u8::from(self.graphs),
             u8::from(self.show_peaks),
@@ -127,21 +141,27 @@ impl Settings {
         ];
         if self.temperatures {
             lines.extend(["cpu_temp", "gpu_temp", "gpu_junction_temp"]);
-            if self.memory {
+            if self.vram {
                 lines.push("gpu_mem_temp");
             }
         }
         if self.clocks {
             lines.extend(["cpu_mhz", "gpu_core_clock"]);
-            if self.memory {
+            if self.vram {
                 lines.push("gpu_mem_clock");
             }
         }
         if self.power {
             lines.extend(["cpu_power", "gpu_power"]);
         }
-        if self.memory {
-            lines.extend(["ram", "vram"]);
+        if self.system_ram {
+            lines.push("ram");
+        }
+        if self.game_ram {
+            lines.push("procmem");
+        }
+        if self.vram {
+            lines.push("vram");
         }
         if self.fans {
             lines.push("gpu_fan");
@@ -379,11 +399,18 @@ mod tests {
         ] {
             assert!(config.lines().any(|line| line == expected), "{expected}");
         }
-        assert!(
-            !config
-                .lines()
-                .any(|line| matches!(line, "vram" | "ram" | "gpu_mem_clock" | "gpu_mem_temp"))
-        );
+        assert!(!config.lines().any(|line| matches!(
+            line,
+            "vram" | "ram" | "procmem" | "gpu_mem_clock" | "gpu_mem_temp"
+        )));
         assert!(!config.contains("/sys/fan1"));
+    }
+
+    #[test]
+    fn process_ram_can_be_enabled_without_system_ram_or_vram() {
+        let settings = Settings::decode("game_ram=1\nmemory=0\n");
+        let config = settings.hud_config(Path::new("/tmp/pulso"));
+        assert!(config.lines().any(|line| line == "procmem"));
+        assert!(!config.lines().any(|line| matches!(line, "ram" | "vram")));
     }
 }

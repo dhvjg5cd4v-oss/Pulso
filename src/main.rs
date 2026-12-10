@@ -15,6 +15,8 @@ mod league;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod linux_benchmark;
+#[cfg(target_os = "linux")]
 mod linux_sensors;
 #[cfg(target_os = "linux")]
 mod linux_ui;

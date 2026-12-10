@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -192,6 +193,67 @@ pub fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path)
         .ok()
         .map(|value| value.trim().to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameProcess {
+    pub pid: u32,
+    pub name: String,
+    started: u64,
+}
+
+impl GameProcess {
+    pub fn ram_gib(&self) -> Option<f64> {
+        let path = Path::new("/proc").join(self.pid.to_string());
+        if process_start(&read(path.join("stat"))?)? != self.started {
+            return None;
+        }
+        let ram = resident_memory(&read(path.join("status"))?)?;
+        (process_start(&read(path.join("stat"))?)? == self.started).then_some(ram)
+    }
+}
+
+pub fn game_processes() -> Vec<GameProcess> {
+    let Ok(own_status) = fs::metadata("/proc/self") else {
+        return Vec::new();
+    };
+    let mut processes = entries("/proc")
+        .into_iter()
+        .filter_map(|path| {
+            let pid = path.file_name()?.to_str()?.parse::<u32>().ok()?;
+            if pid == std::process::id() || fs::metadata(&path).ok()?.uid() != own_status.uid() {
+                return None;
+            }
+            let started = process_start(&read(path.join("stat"))?)?;
+            let name = read(path.join("comm"))?;
+            let ram = resident_memory(&read(path.join("status"))?)?;
+            (ram > 0.0).then_some((ram, GameProcess { pid, name, started }))
+        })
+        .collect::<Vec<_>>();
+    processes.sort_unstable_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then(left.1.pid.cmp(&right.1.pid))
+    });
+    processes.into_iter().map(|(_, process)| process).collect()
+}
+
+fn process_start(stat: &str) -> Option<u64> {
+    // The process name can contain spaces and parentheses. Field 22 follows it.
+    stat.rsplit_once(") ")?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
+fn resident_memory(status: &str) -> Option<f64> {
+    status.lines().find_map(|line| {
+        let kib = line.strip_prefix("VmRSS:")?.split_whitespace().next()?;
+        number(kib).map(|value| value / 1_048_576.0)
+    })
 }
 
 fn number(value: &str) -> Option<f64> {
@@ -421,6 +483,20 @@ mod tests {
             memory("MemTotal: 4194304 kB\nMemFree: 123 kB\nMemAvailable: 1048576 kB"),
             Some((3.0, 4.0))
         );
+    }
+
+    #[test]
+    fn reads_resident_memory_and_identifies_processes_by_start_time() {
+        let fields = ["S"; 19].join(" ");
+        assert_eq!(
+            process_start(&format!("42 (game) (demo)) {fields} 987 0")),
+            Some(987)
+        );
+        assert_eq!(
+            resident_memory("VmSize: 8388608 kB\nVmRSS: 2097152 kB\n"),
+            Some(2.0)
+        );
+        assert_eq!(resident_memory("VmSize: 8388608 kB\n"), None);
     }
 
     #[test]
