@@ -1668,9 +1668,8 @@ fn overlay_origin(area: RECT, width: i32, height: i32, inset: i32, position: usi
 }
 
 #[cfg(test)]
-mod placement_tests {
-    use super::overlay_origin;
-    use windows_sys::Win32::Foundation::RECT;
+mod tests {
+    use super::*;
 
     #[test]
     fn places_overlay_inside_work_area_of_screen_to_the_left() {
@@ -1697,6 +1696,40 @@ mod placement_tests {
         for position in 0..6 {
             assert_eq!(overlay_origin(area, 330, 334, 14, position), (-240, -20));
         }
+    }
+
+    #[test]
+    fn fan_only_rotates_the_blades() {
+        let _graphics = crate::ui_paint::GdiPlus::start().expect("Windows antialiased rendering");
+        let size = 64;
+        let screen = unsafe { GetDC(null_mut()) };
+        let buffer = BackBuffer::new(screen, size, size);
+        unsafe { ReleaseDC(null_mut(), screen) };
+        let buffer = buffer.expect("drawing surface");
+        let canvas = Canvas {
+            dc: buffer.dc,
+            dpi: 96,
+            fonts: None,
+        };
+        let ink = rgb(255, 255, 255);
+        let draw = |angle| {
+            canvas.fill(0, 0, size, size, 0);
+            canvas.fan(0, 0, size, angle, ink);
+            let mut rotor = Vec::new();
+            for y in 12..52 {
+                for x in 12..52 {
+                    rotor.push(unsafe { GetPixel(buffer.dc, x, y) });
+                }
+            }
+            let stationary =
+                [(32, 1), (32, 32), (0, 0)].map(|(x, y)| unsafe { GetPixel(buffer.dc, x, y) });
+            (stationary, rotor)
+        };
+        let (fixed, rotor) = draw(0.0);
+        let (fixed_rotated, rotor_rotated) = draw(std::f64::consts::PI / 3.0);
+        assert_eq!(fixed, [ink, ink, 0]);
+        assert_eq!(fixed, fixed_rotated);
+        assert_ne!(rotor, rotor_rotated);
     }
 }
 
@@ -1846,32 +1879,17 @@ pub(crate) struct Canvas<'a> {
 
 impl Canvas<'_> {
     fn fan(&self, x: i32, y: i32, size: i32, phase: f64, color: COLORREF) {
-        let paint = |value: f64| (value * self.dpi as f64 / 96.0).round() as i32;
-        let radius = f64::from(size) / 2.0;
-        unsafe {
-            let previous_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
-            let previous_brush = SelectObject(self.dc, GetStockObject(DC_BRUSH));
-            SetDCBrushColor(self.dc, color);
-            for blade in 0..3 {
-                let angle = phase + f64::from(blade) * std::f64::consts::TAU / 3.0;
-                let (sin, cos) = angle.sin_cos();
-                let points = [
-                    (0.16, -0.09),
-                    (0.63, -0.54),
-                    (0.94, -0.27),
-                    (0.81, 0.28),
-                    (0.30, 0.30),
-                ]
-                .map(|(dx, dy)| POINT {
-                    x: paint(f64::from(x) + radius + radius * (dx * cos - dy * sin)),
-                    y: paint(f64::from(y) + radius + radius * (dx * sin + dy * cos)),
-                });
-                Polygon(self.dc, points.as_ptr(), points.len() as i32);
-            }
-            SelectObject(self.dc, previous_brush);
-            SelectObject(self.dc, previous_pen);
-        }
-        self.round((x + size / 2 - 2, y + size / 2 - 2, 4, 4), 4, color);
+        let s = |value| scale(value, self.dpi);
+        crate::ui_paint::Paint::new(self.dc).fan(
+            RECT {
+                left: s(x),
+                top: s(y),
+                right: s(x + size),
+                bottom: s(y + size),
+            },
+            phase,
+            color,
+        );
     }
 
     fn peak_bar(
@@ -2169,10 +2187,7 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             Metric::Frame => ("Tempo do frame", String::new()),
             Metric::Cpu => (cpu, metric(h.cpu_watts, 1, " W")),
             Metric::Gpu => (gpu, metric(h.gpu_watts, 1, " W")),
-            Metric::Ram => (
-                "RAM do sistema",
-                format!("Total  {}", metric(view.ram_total_gib, 1, " GiB")),
-            ),
+            Metric::Ram => ("RAM do sistema", String::new()),
             Metric::GameRam => ("RAM do jogo", "Memória residente".to_owned()),
             Metric::Vram => (
                 "VRAM",
@@ -2199,13 +2214,20 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             Metric::GpuFan => Some(view.fan_phase[1]),
             _ => None,
         };
+        const FAN_SIZE: i32 = 20;
         let value_width = if field == Metric::Frame {
             74
         } else {
-            text_width - if fan.is_some() { 22 } else { 0 }
+            text_width - if fan.is_some() { FAN_SIZE + 4 } else { 0 }
         };
         if let Some(phase) = fan {
-            canvas.fan(left + text_width - 18, y + 20, 18, phase, label_color);
+            canvas.fan(
+                left + text_width - FAN_SIZE,
+                y + 19,
+                FAN_SIZE,
+                phase,
+                label_color,
+            );
         }
         if appearance.show_graphs {
             let top = y + grid.card_height - crate::appearance::GRAPH_HEIGHT - 2;
@@ -2226,10 +2248,15 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
             } else {
                 text_width
             };
+            let displayed_maximum = if field == Metric::Ram {
+                ceiling.or(observed)
+            } else {
+                observed
+            };
             canvas.peak_bar(
                 (left, top, primary_width),
                 (current, observed, ceiling),
-                &format!("Máx. {}", formatted_sample(field, observed)),
+                &format!("Máx. {}", formatted_sample(field, displayed_maximum)),
                 level.map_or(
                     group.map_or(accent, |group| appearance.group_color(group)),
                     indicator_color,
@@ -2256,23 +2283,47 @@ fn draw(dc: HDC, view: &View, fonts: &FontCache) {
         }
         let label = match field {
             Metric::Cpu | Metric::Gpu => "Uso",
-            Metric::Ram => "RAM sist.",
             Metric::Vram => "VRAM",
             _ => label,
         };
         let detail = match field {
-            Metric::Cpu | Metric::Gpu | Metric::Ram | Metric::Vram => detail.as_str(),
+            Metric::Cpu | Metric::Gpu | Metric::Vram => detail.as_str(),
             _ => "",
         };
         let label_width = if detail.is_empty() { text_width } else { 50 };
-        canvas.text((left, y + 5, label_width), 11, 600, label_color, label);
+        let ram_capacity = if field == Metric::Ram && !appearance.show_graphs {
+            view.ram_total_gib
+        } else {
+            None
+        };
+        let (label_top, value_top) = if ram_capacity.is_some() {
+            (3, 16)
+        } else {
+            (5, 20)
+        };
         canvas.text(
-            (left, y + 20, value_width),
+            (left, y + label_top, label_width),
+            11,
+            600,
+            label_color,
+            label,
+        );
+        canvas.text(
+            (left, y + value_top, value_width),
             17,
             700,
             value_color,
             &formatted_sample(field, current),
         );
+        if let Some(capacity) = ram_capacity {
+            canvas.text(
+                (left, y + 34, text_width),
+                9,
+                600,
+                theme.muted,
+                &format!("Máx. {}", formatted_sample(field, Some(capacity))),
+            );
+        }
         if !detail.is_empty() {
             canvas.text(
                 (left + label_width, y + 5, text_width - label_width),

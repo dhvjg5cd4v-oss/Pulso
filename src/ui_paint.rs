@@ -4,6 +4,29 @@ use windows_sys::Win32::Foundation::{COLORREF, RECT};
 use windows_sys::Win32::Graphics::Gdi::HDC;
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
+// One curved blade in units of the outer radius, starting nearest the hub.
+const FAN_BLADE: [(f32, f32); 19] = [
+    (0.203, -0.065),
+    (0.362, -0.018),
+    (0.465, -0.204),
+    (0.611, -0.142),
+    (0.768, -0.097),
+    (0.799, 0.069),
+    (0.724, 0.197),
+    (0.558, 0.444),
+    (0.347, 0.355),
+    (0.167, 0.225),
+    (0.103, 0.271),
+    (0.019, 0.289),
+    (-0.042, 0.276),
+    (-0.029, 0.252),
+    (-0.004, 0.230),
+    (0.015, 0.222),
+    (0.143, 0.221),
+    (0.276, 0.097),
+    (0.203, -0.065),
+];
+
 pub(crate) fn mix(base: COLORREF, tint: COLORREF, percent: u32) -> COLORREF {
     let channel = |shift| {
         let from = (base >> shift) & 255u32;
@@ -86,6 +109,43 @@ impl Paint {
             (radius - inset).max(1) * 2,
             fill,
         );
+    }
+
+    pub(crate) fn fan(&self, rect: RECT, phase: f64, color: COLORREF) {
+        let radius = (rect.right - rect.left).min(rect.bottom - rect.top) as f32 / 2.0;
+        if self.graphics.is_null() || radius <= 0.0 {
+            return;
+        }
+        let x = (rect.left + rect.right) as f32 / 2.0;
+        let y = (rect.top + rect.bottom) as f32 / 2.0;
+        unsafe {
+            let mut path = null_mut();
+            if GdipCreatePath(FillModeAlternate, &mut path) != Ok {
+                return;
+            }
+            // Alternate fill leaves the space between the blades and rim transparent.
+            for factor in [1.0, 0.88, 0.13] {
+                let r = radius * factor;
+                GdipAddPathEllipse(path, x - r, y - r, 2.0 * r, 2.0 * r);
+            }
+            for blade in 0..3 {
+                let angle = phase + f64::from(blade) * std::f64::consts::TAU / 3.0;
+                let (sin, cos) = (angle as f32).sin_cos();
+                let points = FAN_BLADE.map(|(dx, dy)| PointF {
+                    X: x + radius * (dx * cos - dy * sin),
+                    Y: y + radius * (dx * sin + dy * cos),
+                });
+                GdipStartPathFigure(path);
+                GdipAddPathBeziers(path, points.as_ptr(), points.len() as i32);
+                GdipClosePathFigure(path);
+            }
+            let mut brush = null_mut();
+            if GdipCreateSolidFill(argb(color), &mut brush) == Ok {
+                GdipFillPath(self.graphics, brush.cast(), path);
+                GdipDeleteBrush(brush.cast());
+            }
+            GdipDeletePath(path);
+        }
     }
 
     fn fill_rounded(
