@@ -12,7 +12,7 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>
 "#;
 
-const THERMAL_DIALOG: &str = r#"
+const DIALOGS: &str = r#"
 #include <windows.h>
 #pragma code_page(65001)
 2 DIALOGEX 0, 0, 295, 158
@@ -38,6 +38,17 @@ BEGIN
     DEFPUSHBUTTON "Salvar", IDOK, 162, 136, 58, 14
     PUSHBUTTON "Cancelar", IDCANCEL, 225, 136, 58, 14
 END
+
+3 DIALOGEX 0, 0, 295, 150
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Aplicativos ignorados"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Digite um executável por linha. O Pulso pula esses aplicativos na captura manual e automática.", -1, 11, 8, 272, 25
+    EDITTEXT 230, 11, 36, 272, 82, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "Salvar", IDOK, 162, 128, 58, 14
+    PUSHBUTTON "Cancelar", IDCANCEL, 225, 128, 58, 14
+END
 "#;
 
 fn main() {
@@ -54,7 +65,7 @@ fn main() {
     let manifest_path = manifest.to_string_lossy().replace('\\', "/");
     fs::write(
         &resource,
-        format!("1 ICON \"{icon_path}\"\n1 24 \"{manifest_path}\"\n{THERMAL_DIALOG}"),
+        format!("1 ICON \"{icon_path}\"\n1 24 \"{manifest_path}\"\n{DIALOGS}"),
     )
     .expect("write Pulso resources");
     embed_resource::compile_for(&resource, ["pulso"], embed_resource::NONE)

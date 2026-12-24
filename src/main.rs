@@ -5,6 +5,8 @@ mod appearance;
 #[cfg(any(windows, test))]
 mod benchmark;
 #[cfg(windows)]
+mod capture_exclusions;
+#[cfg(windows)]
 mod displays;
 #[cfg(any(windows, test))]
 mod frames;

@@ -92,6 +92,7 @@ pub const METRIC_PREVIOUS: usize = 5111;
 pub const METRIC_NEXT: usize = 5112;
 const GRAPH_METRICS: usize = 5114;
 pub const THERMAL_LIMITS: usize = 146;
+pub const IGNORED_APPS: usize = 151;
 const METRIC_BASE: usize = 5200;
 const METRICS_PER_PAGE: usize = 8;
 const METRIC_PAGES: usize = METRICS.len().div_ceil(METRICS_PER_PAGE);
@@ -495,12 +496,13 @@ const SYSTEM_ITEMS: &[Item] = &[
     Item::action(CPU_HELP, "Ajuda com a CPU", ACTION_RIGHT, 120),
     Item::action(COOLER_MENU, "Cooler · automático", ACTION_LEFT, 161),
     Item::action(THERMAL_LIMITS, "Limites térmicos", ACTION_RIGHT, 161),
-    Item::new(0, "APLICATIVO", (ACTION_LEFT, 237, 430, 20), 3),
+    Item::new(0, "APLICATIVO", (ACTION_LEFT, 237, 209, 20), 3),
     Item::action(STARTUP, "", ACTION_LEFT, 269),
     Item::action(UPDATE, "Buscar atualizações", ACTION_RIGHT, 269),
     Item::action(AUTO_CAPTURE, "", ACTION_LEFT, 311),
     Item::action(START_MINIMIZED, "", ACTION_RIGHT, 311),
-    Item::new(UPDATE_SYSTEM_NOTICE, "", (ACTION_LEFT, 379, 209, 23), 1),
+    Item::new(UPDATE_SYSTEM_NOTICE, "", (ACTION_RIGHT, 237, 209, 23), 1),
+    Item::action(IGNORED_APPS, "Aplicativos ignorados", ACTION_LEFT, 371),
     Item::action(QUIT, "Encerrar Pulso", ACTION_RIGHT, 371),
 ];
 
@@ -2355,6 +2357,7 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, w: WPARAM, l: LPARA
                             | METRIC_NEXT
                             | GRAPH_METRICS
                             | THERMAL_LIMITS
+                            | IGNORED_APPS
                     )
                 {
                     PostMessageW(window, ACTION, id, 0);

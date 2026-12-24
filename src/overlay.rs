@@ -1,5 +1,6 @@
 use crate::appearance::Appearance;
 use crate::benchmark::{ComparisonRun, DURATION_OPTIONS, Recording, SampleLimit, Summary};
+use crate::capture_exclusions::CaptureExclusions;
 use crate::displays;
 use crate::frames::{FrameStats, Frames, GraphicsApi, HISTORY, read_capture};
 use crate::hotkeys::{BENCHMARK, Chord, EXIT, Hotkeys, SELECT, TOGGLE};
@@ -242,6 +243,17 @@ struct View {
 }
 
 impl View {
+    fn clear_capture(&mut self) {
+        self.peaks = Peaks::default();
+        self.fps_level = FpsLevel::default();
+        self.frames = None;
+        self.hardware = HardwareSensors::default();
+        self.cpu_percent = None;
+        self.ram_gib = None;
+        self.game_ram_gib = None;
+        self.game_name.clear();
+    }
+
     fn radiator(&self) -> Option<&sensors::FanSensor> {
         self.hardware
             .cooler_fan(if self.demo { "" } else { &self.cooler_id })
@@ -409,6 +421,7 @@ pub fn run() -> Result<(), String> {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let mut defaults = OverlaySettings::load();
     let mut profiles = Profiles::load();
+    let mut capture_exclusions = CaptureExclusions::load();
     let mut thermal_preferences = ThermalPreferences::load();
     let displays = displays::active();
     let upgrade = |id: &str| displays::upgrade_legacy_id(&displays, id);
@@ -568,6 +581,27 @@ pub fn run() -> Result<(), String> {
                     }
                 }
                 panel::ACTION if event.wParam == panel::CPU_HELP => show_cpu_help(panel.window),
+                panel::ACTION if event.wParam == panel::IGNORED_APPS => {
+                    match capture_exclusions.edit(panel.window) {
+                        Ok(true) => {
+                            last_autofocus = None;
+                            if capture
+                                .as_ref()
+                                .is_some_and(|capture| capture_exclusions.contains(&capture.name))
+                            {
+                                benchmarks.stop(capture.as_ref());
+                                drop(capture.take());
+                                drop(hardware.take());
+                                league = LeagueFollow::default();
+                                view.borrow_mut().clear_capture();
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => message(&format!(
+                            "Não foi possível salvar os aplicativos ignorados. {error}"
+                        )),
+                    }
+                }
                 panel::ACTION if event.wParam == panel::THERMAL_LIMITS => {
                     let readings = view.borrow();
                     if let Err(error) = thermal_preferences.edit(
@@ -883,7 +917,6 @@ pub fn run() -> Result<(), String> {
             let requested = if let Some(pid) = selected_pid {
                 if presentmon.is_file() {
                     let target = ProcessIdentity::read(pid);
-                    enabled = true;
                     Some((target, true))
                 } else {
                     message(if prepare_available {
@@ -918,22 +951,24 @@ pub fn run() -> Result<(), String> {
             } else {
                 None
             };
-            if let Some((target, remember)) = requested {
+            let allowed = requested.filter(|(target, _)| {
+                let ignored = capture_exclusions.contains(&target.name);
+                if ignored && selected_pid.is_some() {
+                    message(&format!(
+                        "{} está em Sistema → Aplicativos ignorados.",
+                        target.name
+                    ));
+                }
+                !ignored
+            });
+            if let Some((target, remember)) = allowed {
+                enabled |= selected_pid.is_some();
                 let game_type = target.league();
                 league.select(target.pid, game_type);
                 benchmarks.stop(capture.as_ref());
                 drop(capture.take());
                 drop(hardware.take());
-                {
-                    let mut view = view.borrow_mut();
-                    view.peaks = Peaks::default();
-                    view.fps_level = FpsLevel::default();
-                    view.frames = None;
-                    view.hardware = HardwareSensors::default();
-                    view.cpu_percent = None;
-                    view.ram_gib = None;
-                    view.game_ram_gib = None;
-                }
+                view.borrow_mut().clear_capture();
                 if game_type != LeagueProcess::Client {
                     match Capture::start(&presentmon, target) {
                         Ok(new_capture) => {
